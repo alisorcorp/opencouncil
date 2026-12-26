@@ -62,7 +62,7 @@ public struct MemberLaunchSpec: Sendable, Equatable {
     public var name: String
     public var backend: CouncilConfig.Backend
     public var chatArgs: [String]
-    /// The model id from `council.toml`, for backends the app names it on the command line (claude, kimi).
+    /// The model id from `council.toml`, for backends that take it on the command line.
     /// Empty means "whatever the CLI is configured to use".
     public var model: String
     public var provider: String?
@@ -76,6 +76,20 @@ public struct MemberLaunchSpec: Sendable, Equatable {
     public init?(name: String, member: ChatConfig.Member) {
         guard let b = member.backend.flatMap(CouncilConfig.Backend.init(rawValue:)), b.isTerminalBackend else { return nil }
         self.init(name: name, backend: b, chatArgs: member.chatArgs ?? [], model: member.model ?? "", provider: member.provider)
+    }
+
+    /// Saved chat_args can name a model explicitly. A second --model makes Codex reject the launch.
+    static func codexModel(in args: [String]) -> String? {
+        for i in args.indices.reversed() {
+            let flag = args[i]
+            if flag == "--model" || flag == "-m" { return args.dropFirst(i + 1).first }
+            if flag.hasPrefix("--model=") { return String(flag.dropFirst("--model=".count)) }
+            if flag.hasPrefix("-m"), flag.count > 2 { return String(flag.dropFirst(2).drop(while: { $0 == "=" })) }
+            if i > 0, ["-c", "--config"].contains(args[i - 1]), flag.hasPrefix("model=") {
+                return String(flag.dropFirst("model=".count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            }
+        }
+        return nil
     }
 }
 
@@ -216,6 +230,9 @@ public enum LaunchPlanner {
             }
         case .codex:
             var flags = chatArgs
+            if !member.model.isEmpty, MemberLaunchSpec.codexModel(in: flags) == nil {
+                flags += ["--model", member.model]
+            }
             flags += HookConfig.codexOverrides(councilExecutable: context.tools.councilCommand)
             // The trust override does **not** suppress Codex's "Do you trust the contents of this directory?"
             // dialog — measured against codex-cli 0.154.0 on a folder no config trusted, with `--yolo` and

@@ -99,9 +99,10 @@ public struct MemberSupervisor: Sendable {
     /// Hands `text` to a member and opens a ledger entry for it. `upTo` is the highest bus id the text carries,
     /// so a post from an earlier turn cannot be mistaken for the answer to this one.
     public mutating func send(_ text: String, to member: String, upTo messageId: Int64, now: Date,
-                              deliveryID: String = UUID().uuidString) -> [Effect] {
-        let delivery = Delivery(id: deliveryID, member: member, opened: MessageTime.format(now), upToMessageId: messageId,
+                              deliveryID: String = UUID().uuidString, autoTagPeers: Bool = false) -> [Effect] {
+        var delivery = Delivery(id: deliveryID, member: member, opened: MessageTime.format(now), upToMessageId: messageId,
                                 text: text)
+        if autoTagPeers { delivery.autoTagPeers = true }
         pending[member] = Pending(delivery: delivery, text: text, sentAt: now)
         set(member, .prompted(attempts: 1), now: now)
         return [.open(delivery), .paste(member: member, text: text)]

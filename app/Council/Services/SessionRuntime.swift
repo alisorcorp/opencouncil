@@ -79,7 +79,8 @@ final class SessionRuntime {
     init(id: String, directory: URL, config: ChatConfig, checks: CheckBook? = nil) {
         self.id = id
         self.directory = directory
-        self.config = config
+        // A runtime can also start from a saved config without opening the chat view first.
+        self.config = config.usingCurrentAstra()
         self.checks = checks ?? CheckBook(directory: directory)
         self.branchOrigin = BranchOrigin.load(from: directory)
         self.members = config.order.filter { name in
@@ -275,8 +276,9 @@ final class SessionRuntime {
     }
 
     /// Hands a delivery to a member through the supervisor, which opens a ledger entry for it first.
-    private func send(_ text: String, to member: String, now: Date = Date()) {
-        performSupervisor(supervisor.send(text, to: member, upTo: messages.last?.id ?? 0, now: now))
+    private func send(_ text: String, to member: String, autoTagPeers: Bool, now: Date = Date()) {
+        performSupervisor(supervisor.send(text, to: member, upTo: messages.last?.id ?? 0, now: now,
+                                          autoTagPeers: autoTagPeers))
     }
 
     private func unlock(_ name: String) {
@@ -384,7 +386,7 @@ final class SessionRuntime {
             guard supervisor.isReady(name), !awaitingBriefing.contains(name), !lockedMembers.contains(name),
                   hosts[name]?.isRunning == true else { continue }
             guard let delivery = interrupted.removeValue(forKey: name), let text = delivery.text else { continue }
-            send(Briefing.interruptedNote + text, to: name, now: now)
+            send(Briefing.interruptedNote + text, to: name, autoTagPeers: delivery.autoTagPeers == true, now: now)
         }
         for effect in router.tick(now: now, ready: readyForDelivery) { perform(effect) }
         dispatchChecks(now: now)
@@ -424,7 +426,7 @@ final class SessionRuntime {
     private func perform(_ effect: ChatRouter.Effect) {
         switch effect {
         case .deliver(let member, let text):
-            send(text, to: member)
+            send(text, to: member, autoTagPeers: !router.wrapping)
         case .note(let text):
             postNote(text)
         }

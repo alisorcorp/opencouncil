@@ -29,6 +29,9 @@ public struct Delivery: Codable, Sendable, Equatable {
     /// What was pasted. Kept so a delivery interrupted by a restart can be sent again exactly as it was.
     /// Optional because ledgers written before this existed decode without it.
     public var text: String?
+    /// Only an ordinary chat turn can ask `council post` to repair a missing peer tag.
+    /// Missing on older deliveries, greetings, wrap-ups, cross-checks and verdicts.
+    public var autoTagPeers: Bool?
 
     public init(id: String = UUID().uuidString, member: String, opened: String, upToMessageId: Int64,
                 attempts: Int = 1, closed: String? = nil, outcome: DeliveryOutcome? = nil, postId: Int64? = nil,

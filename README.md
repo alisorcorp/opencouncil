@@ -21,7 +21,7 @@ Open Council is a macOS app. The [terminal client](CLI.md) runs its own roster i
 
 ## What’s new in v2.0
 
-- **Claude Opus 5.6** is the default Claude model for new Mac chats.
+- New Mac chats use **Claude Opus 5.6** and **GPT-6.3 Astra** for Claude and Codex.
 - **DeepSeek Harness** joins the council through OpenRouter and can search the web.
 - Find a chat by title, jump to a question on the **timeline** and **bookmark** a reply.
 - **Quote** a passage in your next message or ask another member to **cross-check** it against project
@@ -82,6 +82,19 @@ Apple Development certificate in it. Without one the build is signed ad-hoc, whi
 a fresh identity every time you rebuild, and macOS ties permissions to that identity. You'll be asked for
 Documents access again after every build. The example file explains where to find the certificate.
 
+### Updating from v1
+
+Quit Council. Back up `chats/`, `runs/` and `council.toml` outside the project folder. Run these
+commands in the **original checkout** so the app keeps using the same history.
+
+```bash
+git pull --ff-only && ./install.sh && app/build.sh install
+```
+
+If Git stops because you edited `council.toml`, keep your custom settings and merge them with the
+updated config before rebuilding. A fresh clone won’t include your local conversations. You can
+read an old Kimi chat without Kimi installed. To ask Kimi for another reply, keep its CLI and login.
+
 ## DeepSeek Harness
 
 Choose **DeepSeek Harness** in the member list and address it with `@deepseek`. Council starts
@@ -117,6 +130,9 @@ members. They reconnect when you send a message or request a check.
 
 ## Working with a chat on Mac
 
+- **Direct replies.** Use `@codex` to address Codex. Members follow the same rule. If a member
+  starts a line with “DeepSeek, can you check this?”, Council adds the missing `@deepseek` tag
+  before routing the reply. Your own messages stay as written.
 - **Find a chat.** Press ⌘F to search chat and verdict titles, even with the sidebar hidden.
   Return opens the first match. Escape clears the search.
 - **Timeline and bookmarks.** Hover over a tick on the left of the conversation. Long ticks are questions,

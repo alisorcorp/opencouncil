@@ -138,8 +138,9 @@ public struct ChatRouter: Sendable {
             guard !fresh.isEmpty else { continue }
             // A delivery queued before this question may be going to someone outside the round.
             if round?.waiting.contains(member) == true { round?.started.insert(member) }
-            effects.append(.deliver(member: member, text: Briefing.delivery(name: member, messages: fresh,
-                                                                           wrapping: wrapping, directReply: directReplyMembers.contains(member))))
+            effects.append(.deliver(member: member, text: Briefing.delivery(
+                name: member, messages: fresh, wrapping: wrapping,
+                directReply: directReplyMembers.contains(member), members: members)))
         }
         effects += reactionEffects(now: now, ready: ready)
         return effects
@@ -164,7 +165,8 @@ public struct ChatRouter: Sendable {
                 return message
             }
             guard !others.isEmpty else { continue }
-            effects.append(.deliver(member: member, text: Briefing.reaction(name: member, messages: others, directReply: directReplyMembers.contains(member))))
+            effects.append(.deliver(member: member, text: Briefing.reaction(
+                name: member, messages: others, directReply: directReplyMembers.contains(member), members: members)))
             spent[member, default: 0] += 1
             cursors[member] = messages.count
             due[member] = nil

@@ -405,7 +405,7 @@ final class SessionViewModel {
         let dir = summary.directory
         let bus = Bus(directory: dir)
         do {
-            let cfg = try ChatConfig.load(from: dir)
+            let cfg = try ChatConfig.load(from: dir).usingCurrentAstra()
             config = cfg
             baseAgents = cfg.order.enumerated().map { i, name in
                 let m = cfg.members[name]

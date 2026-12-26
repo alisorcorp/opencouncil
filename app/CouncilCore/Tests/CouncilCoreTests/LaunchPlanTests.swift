@@ -89,6 +89,59 @@ final class LaunchPlanTests: XCTestCase {
         XCTAssertEqual(plan.sessionId, "thread-9")
     }
 
+    func testStockAstraUsesTheModelShownInTheAppOnLaunchAndResume() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let config = try CouncilConfig.load(from: root.appendingPathComponent("council.toml"))
+        let factory = ChatSessionFactory(paths: CouncilPaths(root: root), config: config)
+        let saved = try XCTUnwrap(factory.buildMembers(["codex"], effort: "xhigh")["codex"])
+        XCTAssertEqual(saved.label, "Codex GPT-6.3 Astra · xhigh")
+        let spec = try XCTUnwrap(MemberLaunchSpec(name: "codex", member: saved))
+        for resume in [nil, "thread-9"] {
+            let args = try LaunchPlanner.plan(member: spec, context: context(resume: resume)).arguments
+            XCTAssertEqual(args.filter { $0 == "--model" }.count, 1)
+            XCTAssertEqual(MemberLaunchSpec.codexModel(in: args), "gpt-6.3-astra")
+            XCTAssertTrue(args.contains("model_reasoning_effort=\"xhigh\""))
+        }
+        let reviewer = ReviewerAccess.arguments(for: spec, effort: "high")
+        XCTAssertEqual(MemberLaunchSpec.codexModel(in: reviewer), "gpt-6.3-astra")
+    }
+
+    func testLegacyAstraUpdatesInMemoryOnlyAndPreservesTheChatEffort() throws {
+        for previous in [nil, "", "gpt-6-astra"] {
+            var saved = try ChatConfig.load(from: Fixtures.chatDir)
+            saved.members["codex"]?.model = previous
+            let updated = saved.usingCurrentAstra()
+            let codex = try XCTUnwrap(updated.members["codex"])
+            XCTAssertEqual(codex.label, "Codex GPT-6.3 Astra · medium")
+            XCTAssertEqual(codex.model, "gpt-6.3-astra")
+            XCTAssertEqual(codex.chatArgs, saved.members["codex"]?.chatArgs)
+            XCTAssertEqual(saved.members["codex"]?.model, previous)
+            XCTAssertEqual(updated.usingCurrentAstra(), updated)
+            let member = try XCTUnwrap(MemberLaunchSpec(name: "codex", member: codex))
+            let args = try LaunchPlanner.plan(member: member, context: context(resume: "thread-9")).arguments
+            XCTAssertEqual(MemberLaunchSpec.codexModel(in: args), "gpt-6.3-astra")
+        }
+    }
+
+    func testExplicitCodexModelsStaySelected() throws {
+        var saved = try ChatConfig.load(from: Fixtures.chatDir)
+        saved.members["codex"]?.model = "another-model"
+        XCTAssertEqual(saved.usingCurrentAstra(), saved)
+        saved.members["codex"]?.model = "gpt-6-astra"
+        for flags in [["-m", "custom"], ["--model", "custom"], ["--model=custom"], ["-mcustom"],
+                      ["-c", "model=\"custom\""]] {
+            saved.members["codex"]?.chatArgs = flags
+            XCTAssertEqual(saved.usingCurrentAstra(), saved)
+            let spec = try XCTUnwrap(MemberLaunchSpec(name: "codex", member: saved.members["codex"]!))
+            let args = try LaunchPlanner.plan(member: spec, context: context()).arguments
+            XCTAssertFalse(args.contains("gpt-6-astra"))
+            XCTAssertEqual(MemberLaunchSpec.codexModel(in: args), "custom")
+            XCTAssertEqual(MemberLaunchSpec.codexModel(in: ReviewerAccess.arguments(for: spec, effort: nil)), "custom")
+        }
+    }
+
     /// A member answers by running `council post`, which appends to the chat's log — and the chat directory
     /// is not the folder the member works in. Nothing had to say so while every member started with its CLI's
     /// stop-asking flag. Now that they ask, a backend never told about this directory would stop on a

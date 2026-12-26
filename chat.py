@@ -1134,6 +1134,62 @@ def cmd_session_arrange(args) -> int:
 
 
 # ----------------------------------------------------------- post / log ---
+def _chat_turn_allows_tags(directory: pathlib.Path, sender: str) -> bool:
+    """Read the newest delivery for this member. Only Mac chat turns opt in."""
+    import mmap
+
+    try:
+        with (directory / "deliveries.jsonl").open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as log:
+            # Prompts can be large. Walk backwards from the end instead of loading the entire history.
+            end = len(log)
+            while end > 0:
+                start = log.rfind(b"\n", 0, end) + 1
+                if start < end:
+                    turn = json.loads(log[start:end])
+                    if turn.get("member") == sender:
+                        return turn.get("autoTagPeers") is True and not turn.get("outcome")
+                end = start - 1
+    except (OSError, ValueError, AttributeError):
+        pass  # No live app delivery, or an incomplete last line. Keep the original post.
+    return False
+
+
+def _tag_peer_addresses(text: str, sender: str, bus: Bus) -> str:
+    """Repair clear direct addresses before the bus extracts recipients. Never edit earlier messages."""
+    peers = {name.lower(): name for name in bus.members if name not in (sender, USER, SYSTEM, "all", "everyone")}
+    if "deepseek" in peers and bus.cfg.get("members", {}).get("deepseek", {}).get("backend") == "dsh":
+        peers.setdefault("dsh", "deepseek")
+        peers["deepseek harness"] = "deepseek"
+    if not peers:
+        return text
+
+    # A name must open a line and be set off from the rest of the sentence.
+    # Skip Markdown blockquotes, indented code, already tagged names and ordinary references.
+    address = re.compile(r"^( {0,3}(?:[-+*][ \t]+)?)(\*\*|__|)([a-z][a-z0-9_-]*?(?: harness)?)\2"
+                         r"([,:][ \t]+|[ \t]*[—–][ \t]*|[ \t]+-[ \t]+)(\S+)", re.I)
+    lines = text.splitlines(keepends=True)
+    fence = None
+    for i, line in enumerate(lines):
+        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not line[marker.end():].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        match = address.match(line)
+        if not match or not (peer := peers.get(match[3].lower())):
+            continue
+        # "Claude, Codex and DeepSeek ..." is a list, not a request to Claude.
+        next_word = match[5].strip("@*_:,").lower()
+        if next_word in bus.members or next_word in ("and", "or"):
+            continue
+        lines[i] = match[1] + "@" + peer + line[match.start(4):]
+    tagged = "".join(lines)
+    return tagged if tagged != text and _chat_turn_allows_tags(bus.dir, sender) else text
+
+
 def cmd_post(args) -> int:
     bus = Bus(resolve_chat(args.chat))
     sender = args.sender.lower()
@@ -1148,6 +1204,8 @@ def cmd_post(args) -> int:
         text = sys.stdin.read()
     if not text.strip():
         sys.exit("empty message")
+    if pinned and sender in bus.members:
+        text = _tag_peer_addresses(text, sender, bus)
     m = bus.post(sender, text)
     to = " → " + " ".join("@" + t for t in m["to"]) if m["to"] else ""
     print(f"posted as {sender}{to} ({C.words(text)} words)")

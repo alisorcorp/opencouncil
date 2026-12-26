@@ -87,11 +87,22 @@ public enum Briefing {
     public static let pinnedIdentityNote =
         "\n- This terminal is pinned to you: `council post` here always posts as \"{name}\", whatever `--as` says."
 
+    /// Repeat the routing rule on each ordinary turn. A reaction may address a peer several paragraphs in.
+    private static func addressRule(name: String, members: [String]) -> String {
+        let peers = members.filter { $0 != name }.map { "@" + $0 }
+        guard let example = peers.first else { return "" }
+        return "When addressing a member directly, always start that part of your reply with their exact " +
+            "@handle (\(peers.joined(separator: ", "))), even in a later paragraph. " +
+            "For example, “\(example), can you check the totals?” Use plain names when discussing someone. " +
+            "Skip courtesy tags."
+    }
+
     /// The opening briefing. `resumeDirectory` adds the "read the transcript first" bullet for a resumed chat.
     public static func briefing(name: String, members: [String], cwd: String, resumeDirectory: URL? = nil,
                                 pinnedIdentity: Bool = true, directReply: Bool = false, writer: String? = nil,
                                 branch: BranchOrigin? = nil) -> String {
         let others = members.filter { $0 != name }
+        let rule = addressRule(name: name, members: members)
         var role = ""
         if let writer {
             if writer == name {
@@ -108,10 +119,11 @@ public enum Briefing {
             var text = """
             You are @\(name) in a shared council chat with @user\(peers.isEmpty ? "" : " and " + peers).
             Council posts your final answer automatically. Do not run council post.
-            Keep replies concise. Address a peer with @name only if you want a reply.
+            Keep replies concise.
             Use your tools when needed. Use mcp__web__web_search for web searches and cite sources.
             If asked to wrap up, give your conclusion without mentions.
             """
+            if !rule.isEmpty { text += "\n" + rule }
             if let branch {
                 text += branch.guidance(in: resumeDirectory)
             } else if let dir = resumeDirectory {
@@ -122,7 +134,10 @@ public enum Briefing {
         var resume = ""
         if let branch { resume += branch.guidance(in: resumeDirectory) }
         else if let dir = resumeDirectory { resume += fill(resumeTemplate, ["cdir": dir.path]) }
-        if pinnedIdentity { resume += fill(pinnedIdentityNote, ["name": name]) }
+        if pinnedIdentity {
+            resume += fill(pinnedIdentityNote, ["name": name])
+            if !rule.isEmpty { resume += "\n- " + rule }
+        }
         resume += role
         return fill(briefingTemplate, [
             "name": name,
@@ -139,25 +154,31 @@ public enum Briefing {
 
     /// One delivery: the new messages a member has not seen, wrapped in the posting instructions.
     public static func delivery(name: String, messages: [Message], wrapping: Bool = false,
-                                directReply: Bool = false) -> String {
+                                directReply: Bool = false, members: [String] = []) -> String {
+        let rule = addressRule(name: name, members: members)
+        let instructions = wrapping ? wrapNote : (rule.isEmpty ? "" : "\n\n" + rule)
         if directReply {
             return "New council chat messages (you are \(name)):\n\n" + formatLines(messages, me: name)
-                + "\n\nAnswer directly. Council posts your final answer automatically." + (wrapping ? wrapNote : "")
+                + "\n\nAnswer directly. Council posts your final answer automatically." + instructions
         }
         return fill(deliveryTemplate, [
             "name": name,
             "lines": formatLines(messages, me: name),
-            "wrap": wrapping ? wrapNote : "",
+            "wrap": instructions,
         ])
     }
 
     /// One reaction pass: what the other members said since the user's message.
-    public static func reaction(name: String, messages: [Message], directReply: Bool = false) -> String {
+    public static func reaction(name: String, messages: [Message], directReply: Bool = false,
+                                members: [String] = []) -> String {
+        let rule = addressRule(name: name, members: members)
+        let reminder = rule.isEmpty ? "" : "\n\n" + rule
         if directReply {
             return "The others have replied (you are \(name)):\n\n" + formatLines(messages, me: name)
+                + reminder
                 + "\n\nAdd only a disagreement, correction or new point. Otherwise respond exactly [NO_REPLY]."
         }
-        return fill(reactionTemplate, ["name": name, "lines": formatLines(messages, me: name)])
+        return fill(reactionTemplate, ["name": name, "lines": formatLines(messages, me: name)]) + reminder
     }
 
     /// `format_lines` in chat.py: `[sender → @mentions] text`, notes skipped, the member's own name shown as "you".

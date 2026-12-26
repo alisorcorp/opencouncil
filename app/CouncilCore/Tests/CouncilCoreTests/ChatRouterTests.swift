@@ -160,11 +160,34 @@ final class ChatRouterTests: XCTestCase {
 
     func testWrappingUpMarksEveryDeliveryAsFinal() {
         var r = router()
+        r.directReplyMembers = ["deepseek"]
         r.append([msg("user", "let's wrap it up")], now: t0)
         XCTAssertTrue(r.wrapping)
         for case .deliver(_, let text) in flush(&r) {
             XCTAssertTrue(text.hasSuffix(Briefing.wrapNote))
+            XCTAssertFalse(text.contains("exact @handle"))
         }
+    }
+
+    func testDirectAddressRuleUsesOnlyTheOtherMembersOnEveryChatTurn() throws {
+        var r = router()
+        r.directReplyMembers = ["deepseek"]
+        r.append([msg("user", "check these totals")], now: t0)
+        let first = flush(&r)
+        for m in roster {
+            r.append([msg(m, "My total is 24.")], now: t0.addingTimeInterval(6))
+            r.memberFinished(m)
+        }
+        let reactions = flush(&r, after: 20)
+        for m in roster {
+            let briefing = Briefing.briefing(name: m, members: roster, cwd: "/work", directReply: m == "deepseek")
+            let others = roster.filter { $0 != m }.map { "@" + $0 }.joined(separator: ", ")
+            for text in [briefing, try XCTUnwrap(recipientText(first, m)), try XCTUnwrap(recipientText(reactions, m))] {
+                XCTAssertTrue(text.contains("exact @handle (\(others))"))
+                XCTAssertTrue(text.contains("plain names when discussing someone"))
+            }
+        }
+        XCTAssertTrue(try XCTUnwrap(recipientText(reactions, "deepseek")).hasSuffix("[NO_REPLY]."))
     }
 
     func testLateMentionsDuringWrapUpAreNotRoutedAndSaySoOnce() {

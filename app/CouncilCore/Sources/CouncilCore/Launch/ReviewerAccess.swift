@@ -26,9 +26,7 @@ enum ReviewerAccess {
         case .codex:
             args = ["-a", "never"]
             // A Codex model can also be set in chat_args instead of the roster's model field.
-            let flags = member.chatArgs
-            let model = flags.lastIndex(where: { $0 == "--model" || $0 == "-m" })
-                .flatMap { flags.dropFirst($0 + 1).first } ?? member.model
+            let model = MemberLaunchSpec.codexModel(in: member.chatArgs) ?? member.model
             if !model.isEmpty { args += ["--model", model] }
         case .pi:
             args = ["--tools", "read,grep,find,ls,bash", "--offline", "--no-mcp"]

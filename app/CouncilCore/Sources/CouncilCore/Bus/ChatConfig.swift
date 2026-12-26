@@ -59,6 +59,20 @@ public struct ChatConfig: Codable, Sendable, Equatable {
         return try JSONDecoder().decode(ChatConfig.self, from: data)
     }
 
+    /// Older chats carried the stock Astra label even when Codex chose its own model.
+    /// Upgrade that preset for the Mac chat only. Keep the saved record and custom models intact.
+    public func usingCurrentAstra() -> ChatConfig {
+        guard var codex = members["codex"], codex.backend == "codex",
+              let label = codex.label, Self.splitEffortSuffix(label).label == "Codex GPT-6 Astra",
+              ["", "gpt-6-astra", "gpt-6.3-astra"].contains(codex.model ?? ""),
+              MemberLaunchSpec.codexModel(in: codex.chatArgs ?? []) == nil else { return self }
+        codex.model = "gpt-6.3-astra"
+        codex.label = label.replacingOccurrences(of: "GPT-6 Astra", with: "GPT-6.3 Astra")
+        var updated = self
+        updated.members["codex"] = codex
+        return updated
+    }
+
     /// Display name for a sender, like `Bus.label` in chat.py: "you" for the user, the member label, else the name.
     public func label(for sender: String) -> String {
         if sender == Message.userSender { return "you" }
