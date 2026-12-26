@@ -100,6 +100,41 @@ final class ChatSessionFactoryTests: XCTestCase {
                         "--no-session", "--offline", "--thinking", "medium"])
     }
 
+    func testLeanClaudeAppliesToOneChatWithoutChangingSavedCLIArguments() throws {
+        let f = try factory()
+        let roster = ["claude", "codex"]
+        let lean = try f.create(title: "Lean", members: roster, cwd: root, leanClaude: true)
+        let normal = try f.create(title: "Normal", members: roster, cwd: root)
+        let saved = try ChatConfig.load(from: lean)
+        XCTAssertTrue(saved.canChooseLeanClaude)
+        XCTAssertEqual(saved.members, try ChatConfig.load(from: normal).members)
+        try SessionAppState.update(in: lean) { $0.sessionIds["claude"] = "previous" }
+        XCTAssertTrue(SessionAppState.load(from: lean).leanClaude)
+        XCTAssertFalse(SessionAppState.load(from: normal).leanClaude)
+        try SessionAppState.update(in: lean) { $0.leanClaude = false }
+        XCTAssertEqual(SessionAppState.load(from: lean).sessionIds["claude"], "previous")
+        XCTAssertEqual(try ChatConfig.load(from: lean), saved)
+    }
+
+    func testLeanClaudeIsOfferedOnlyWhenItCanChangeALaunch() throws {
+        let f = try factory()
+        let dir = try f.create(title: "Review", members: ["claude", "codex"], cwd: root,
+                               writer: "codex", leanClaude: true)
+        var config = try ChatConfig.load(from: dir)
+        XCTAssertFalse(config.canChooseLeanClaude)
+        XCTAssertFalse(SessionAppState.load(from: dir).leanClaude)
+        config.writer = "claude"
+        XCTAssertTrue(config.canChooseLeanClaude)
+        config.writer = nil
+        config.members["claude"]?.chatArgs = ["--strict-mcp-config"]
+        XCTAssertFalse(config.canChooseLeanClaude)
+        config.order = ["codex"]
+        XCTAssertFalse(config.canChooseLeanClaude)
+        config.members["other"] = .init(name: "other", backend: "claude")
+        config.order.append("other")
+        XCTAssertTrue(config.canChooseLeanClaude)
+    }
+
     func testTheEffortIsAppendedToLabelsAsTheCLIDoes() throws {
         let config = try ChatConfig.load(from: try create(try factory(effort: "high")))
         XCTAssertEqual(config.members["claude"]?.label, "Claude Fable 5.1 · high")

@@ -54,6 +54,13 @@ public struct ChatConfig: Codable, Sendable, Equatable {
         return name == writer ? .writer : .reviewer
     }
 
+    public var canChooseLeanClaude: Bool {
+        order.contains { name in
+            LaunchPlanner.canChooseLeanClaude(for: name, backend: members[name]?.backend,
+                                              chatArgs: members[name]?.chatArgs, writer: writer)
+        }
+    }
+
     public static func load(from directory: URL) throws -> ChatConfig {
         let data = try Data(contentsOf: directory.appendingPathComponent("config.json"))
         return try JSONDecoder().decode(ChatConfig.self, from: data)

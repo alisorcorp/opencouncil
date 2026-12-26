@@ -76,43 +76,16 @@ struct MessageMarkdownParser: MarkupParser {
 enum MentionMarkup {
     static let scheme = "council"
 
-    /// `@codex` → `**[@codex](council://codex)**` for known members, `@user`, `@all`, `@everyone`.
-    /// Fenced code blocks and inline code are left alone.
+    /// Link the typed handle to the member who receives it, including aliases.
     static func apply(to text: String, members: [String]) -> String {
         guard text.utf8.contains(UInt8(ascii: "@")) else { return text }
-        let known = Set(members.map { $0.lowercased() } + [Message.userSender, "all", "everyone"])
-        var out = ""
-        var inFence = false
-        for (i, rawLine) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-            let line = String(rawLine)
-            if i > 0 { out += "\n" }
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { inFence.toggle(); out += line; continue }
-            if inFence { out += line; continue }
-            out += rewriteLine(line, known: known)
-        }
-        return out
-    }
-
-    private static func rewriteLine(_ line: String, known: Set<String>) -> String {
-        // Split on backticks so inline code is untouched (odd segments are inside code).
-        let parts = line.components(separatedBy: "`")
-        return parts.enumerated().map { i, part in
-            i % 2 == 1 ? part : rewriteText(part, known: known)
-        }.joined(separator: "`")
-    }
-
-    private static func rewriteText(_ text: String, known: Set<String>) -> String {
         var result = ""
         var last = text.startIndex
-        for range in Mentions.ranges(in: text) {
-            let name = String(text[text.index(after: range.lowerBound)..<range.upperBound]).lowercased()
-            result += text[last..<range.lowerBound]
-            if known.contains(name) {
-                result += "**[\(text[range])](\(scheme)://\(name))**"
-            } else {
-                result += text[range]
-            }
-            last = range.upperBound
+        for token in Mentions(in: text, members: members).tokens {
+            guard let name = token.target else { continue }
+            result += text[last..<token.range.lowerBound]
+            result += "**[\(text[token.range])](\(scheme)://\(name))**"
+            last = token.range.upperBound
         }
         result += text[last...]
         return result

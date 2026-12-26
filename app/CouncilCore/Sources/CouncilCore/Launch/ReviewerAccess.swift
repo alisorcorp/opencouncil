@@ -20,7 +20,7 @@ enum ReviewerAccess {
         var args: [String] = []
         switch member.backend {
         case .claude:
-            args = ["--permission-mode", "manual", "--strict-mcp-config",
+            args = ["--permission-mode", "manual", LaunchPlanner.strictMCP,
                     "--tools", "Read,Glob,Grep,Bash,WebSearch,WebFetch",
                     "--allowedTools", "WebSearch", "WebFetch"]
         case .codex:

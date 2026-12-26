@@ -42,7 +42,7 @@ public struct ChatSessionFactory: Sendable {
     /// and repoints `chats/current` at it. Returns the new directory.
     @discardableResult
     public func create(title: String, members: [String], cwd: URL, budget: Int? = nil, effort: String? = nil,
-                       writer: String? = nil, now: Date = Date()) throws -> URL {
+                       writer: String? = nil, leanClaude: Bool = false, now: Date = Date()) throws -> URL {
         guard !members.isEmpty else { throw CreateError.noMembers }
         if let writer {
             guard members.contains(writer), members.count >= 2, Set(members).count == members.count else {
@@ -69,6 +69,9 @@ public struct ChatSessionFactory: Sendable {
         let chat = ChatConfig(created: MessageTime.format(now), cwd: cwd.path, title: title,
                               members: buildMembers(members, effort: effort),
                               order: members, budget: budget ?? config.chat.budget, effort: effort, writer: writer)
+        if leanClaude && chat.canChooseLeanClaude {
+            try SessionAppState.update(in: dir) { $0.leanClaude = true }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(chat).write(to: dir.appendingPathComponent("config.json"), options: .atomic)

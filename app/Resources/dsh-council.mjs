@@ -6,7 +6,9 @@ import { appendFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { recordMeter, sessionPosition, usageReport } from './dsh-usage.mjs';
 
 const [dsh, council, provider, model, flag, savedId] = process.argv.slice(2);
 const { COUNCIL_CHAT: chat, COUNCIL_AS: member } = process.env;
@@ -97,6 +99,9 @@ function decide(allow) {
 function update(u) {
   if (!turn) return;
   switch (u.sessionUpdate) {
+    case 'usage_update':
+      recordMeter(turn, u);
+      break;
     case 'agent_message_chunk':
       if (u.content.type !== 'text') return;
       if (turn.messageId !== u.messageId) turn.text = '';
@@ -146,16 +151,21 @@ createInterface({ input: child.stdout }).on('line', line => {
 function failure(error) {
   const message = plain(error.message).replace(/sk-[\w-]+/gi, '[redacted]').slice(0, 300);
   show('DeepSeek Harness · ' + message);
-  event('StopFailure', { error: message });
+  event('StopFailure', { error: message, ...turnReport() });
+}
+
+function turnReport() {
+  if (turn) return usageReport(home, sessionId, turn);
 }
 
 async function submit(text) {
   if (!sessionId || turn || closing || !text.trim()) return;
-  turn = { text: '' };
-  event('UserPromptSubmit');
+  turn = { text: '', start: sessionPosition(home, sessionId) };
+  event('UserPromptSubmit', { session_id: sessionId });
   show('\nThinking…');
   try {
     const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+    turn.usage = result?.usage;
     if (closing) return;
     if (result.stopReason !== 'end_turn') throw new Error('Turn stopped: ' + result.stopReason);
     const answer = turn.text.trim();
@@ -166,7 +176,15 @@ async function submit(text) {
       if (post.status !== 0) throw new Error('Could not post the reply. Check the council command and chat folder.');
       show(answer);
     } else show('Nothing to add.');
-    event('Stop');
+    let report = turnReport();
+    // DSH may still have its final message in a 200 ms persistence batch.
+    // The answer is already posted. Allow one bounded retry for that message.
+    if (!report.tokens && turn.start && turn.messageId) {
+      await delay(260);
+      if (closing) return;
+      report = turnReport();
+    }
+    event('Stop', report);
   } catch (error) {
     failure(error);
   } finally {

@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import * as zlib from 'node:zlib';
 
 const adapter = fileURLToPath(new URL('../../Resources/dsh-council.mjs', import.meta.url));
 const model = '~deepseek/deepseek-flash-latest';
@@ -51,6 +52,36 @@ function fixture(t, resume = false, selected = model) {
           return;
         }
         update({sessionUpdate:'tool_call_update',toolCallId:'t',status:'completed'});
+        const text = params.prompt[0].text;
+        if (text.startsWith('usage')) {
+          update({sessionUpdate:'usage_update',used:40,size:200});
+          update({sessionUpdate:'usage_update',used:52,size:200,cost:{amount:0.0009,currency:'USD',_meta:'secret'}});
+          send({method:'session/update',params:{sessionId:'wrong',update:{sessionUpdate:'usage_update',used:100,size:100}}});
+          if (text.startsWith('usage log')) {
+            const fs = require('node:fs'), path = require('node:path');
+            const project = '--' + process.cwd().split('/').filter(Boolean).join('-') + '--';
+            const folder = path.join(process.env.HOME,'.dsh','sessions',project,sessionId);
+            fs.mkdirSync(folder, {recursive:true});
+            const compressed = text.endsWith('zstd');
+            function record(row) {
+              const data = JSON.stringify(row) + "\\n";
+              const write = () => fs.appendFileSync(path.join(folder, 'session.v4.jsonl' + (compressed ? '.zstd' : '')),
+                compressed ? require('node:zlib').zstdCompressSync(data) : data);
+              if (text.endsWith('delayed')) setTimeout(write, 190);
+              else write();
+            }
+            record({type:'session',id:sessionId});
+            for (const [turn,mid] of [[1,'old'],[2,'tool'],[2,'answer']]) {
+              record({type:'assistant/message',data:{turn,message:{id:mid,content:'secret'},
+                usage:{inputTokens:12,cacheReadTokens:5,outputTokens:4,totalTokens:21}}});
+            }
+          }
+          const messageId = text.endsWith('wrong') ? 'unrelated' : 'answer';
+          update({sessionUpdate:'agent_message_chunk',messageId,content:{type:'text',text:'safe output'}});
+          const usage = text === 'usage direct'
+            ? {inputTokens:22,outputTokens:7,totalTokens:29,thoughtTokens:4,_meta:'secret'} : undefined;
+          send({id,result:{stopReason:'end_turn',usage}}); return;
+        }
         chunk('Final: '); chunk(params.prompt[0].text); send({id,result:{stopReason:'end_turn'}});
       } else if (id === 44) {
         chunk('[NO_REPLY]'); send({id:3,result:{stopReason:'end_turn'}});
@@ -106,6 +137,28 @@ test('reject wrong model before any prompt', async t => {
   assert.equal(lines('requests').length, 2);
   assert.deepEqual(lines('posts'), []);
 });
+
+for (const [source, tokens] of [
+  ['direct', {input:22,output:7}],
+  ['log', {input:34,output:8}],
+  ['log delayed', {input:34,output:8}],
+  ['log wrong', undefined],
+  ['context only', undefined],
+  ...(zlib.zstdCompressSync ? [['log zstd', {input:34,output:8}]] : []),
+]) {
+  test('meter reports only correlated, numeric usage · ' + source, async t => {
+    const {lines,waitFor,prompt} = fixture(t);
+    await waitFor('SessionStart');
+    prompt('usage ' + source);
+    const event = await waitFor('Stop');
+    assert.deepEqual(event.payload, {
+      session_id:'original', context:{used:52,size:200}, cost:{amount:0.0009,currency:'USD'},
+      ...(tokens ? {tokens} : {}),
+    });
+    assert.doesNotMatch(JSON.stringify(lines('events.jsonl')), /secret|private thought/);
+    assert.equal(lines('posts')[0][1], 'safe output');
+  });
+}
 
 test('provider error details stay out of the event log', async t => {
   const {lines,waitFor,prompt} = fixture(t);

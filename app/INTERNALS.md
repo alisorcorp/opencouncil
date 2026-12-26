@@ -10,7 +10,10 @@ SwiftUI app. The split exists so the rules can be tested without a window.
 
 The app reads `council.toml`, `chats/` and `runs/` exactly as the CLI writes them, and it never edits a chat's
 `config.json`. Anything it needs to remember per session goes in an `app.json` beside it: CLI session ids, the
-last message you saw, whether the chat was live.
+last message you saw, whether the chat was live, lean launch and the current independent question.
+Older state files default to normal launch and no held question. Search reads local logs and verdict
+files on demand. Results carry message anchors or verdict round and member IDs. A chat validates the
+anchor after replay, reveals the target if collapsed and scrolls once the viewport is ready.
 
 ```bash
 app/build.sh                  # generate the Xcode project from app/project.yml and build Debug
@@ -18,6 +21,7 @@ app/build.sh test             # CouncilCore and macOS app tests
 app/build.sh run              # build and open Council.app
 app/build.sh install [dir]    # build Release and install to /Applications, or a directory you name
 app/build.sh snapshot chats/<dir> out.png [w h] [--dark] [--live] [--terminal <member>] [--chrome]
+app/build.sh snapshot chats/<dir> out.png --dark --view summary    # or challenge, for an existing report
 app/build.sh drive chats/<dir> "<message>" [--timeout s] [--to a,b] [--resume]
 app/build.sh ask runs/<dir> [--timeout s] [--retry-moderator]
 ```
@@ -42,6 +46,8 @@ it is dropped, so a paste can't be interleaved with your typing.
 Some members need extra setup.
 
 - **Claude Code** gets a settings file merged with the app's hooks, passed with `--settings`.
+  Lean launch appends `--strict-mcp-config` to skip the usual MCP configuration. Claude reviewers
+  already use that flag. This setting has no effect on Claude in a terminal outside Council.
 - **DeepSeek Harness** runs through `app/Resources/dsh-council.mjs`. The adapter starts the ACP
   profile with `dsh-openrouter.yml`, registers the web search server on both new and resumed sessions,
   and checks the selected provider and model before announcing readiness. Council sends each prompt
@@ -61,6 +67,11 @@ normalize and no state a `needs attention` card could describe. That is a proper
 extension, and it is why the shipped roster has no pi member and why `ChatArgsParityTests` classifies each
 backend as either asking, ungated or tool-free instead of scanning everything for dangerous-looking flags.
 
+`UsageRecorder` listens to live hooks for the launched member and session. A background queue reads
+numeric usage from the corresponding Claude or Codex transcript. The DSH adapter includes reported
+usage in its stop event. Only the totals, context meter and cumulative cost baseline go in `usage.json`.
+Opening a chat doesn't scan CLI history, backfill earlier sessions or contact a provider.
+
 ## Routing
 
 Typing in the composer posts to `chat.jsonl` as `user` and starts the members if they aren't running. Who gets
@@ -73,6 +84,20 @@ top of a turn in progress. When a message the whole council received has been an
 is asked once to read the others and reply only if it has something to add. That reaction pass costs one reply
 from the budget and is skipped while wrapping up.
 
+The composer and send preflight share `ComposerRouting`. An unknown handle needs an explicit
+choice before sending. `@dsh` expands to `@deepseek` if there is no member named `dsh`.
+All members still share the log.
+
+An independent question uses the same bus record. The runtime matches the exact appended message
+and queues a frozen copy of recent context for each recipient, even one still answering a previous
+question. No automatic reactions or peer pings run for these replies. **Discuss** consumes the
+saved offer before queuing the comparison. A new user question supersedes it. Reopening a chat
+can restore the offer but never resends the question or starts a comparison.
+
+Summaries and challenges use the explicit cross-check delivery path. Their context contains exact
+message anchors. The linked view validates each citation against that context, and the original
+answer stays on the bus. Neither kind of report counts as a member changing position.
+
 Only one router may drive a chat at a time. The app takes `router.lock` in the session folder when members start
 and drops it when they stop or the app quits. `council chat` and `council session` take the same lock, and each
 refuses a chat the other holds, naming the holder. A lock whose process is gone gets taken over automatically.
@@ -84,8 +109,10 @@ answers with `council post`. The app writes each answer to `r<N>/<member>.md` wi
 then asks the moderator and saves `verdict.md` and `transcript.md`. That's the same directory `council runs`,
 `council show` and a resumed `council ask` read.
 
-A member that never answers is recorded as failed, and the moderator proceeds with what it has as long as two
-members answered. Quitting mid-run offers Resume, which asks only for the missing answers. A moderator that gave
+A new critique requires two usable answers in the previous round. The moderator can proceed if two
+distinct members have answered at any point. For a dropout, the moderator sees the latest usable answer
+and its round. An earlier position does not count as a final-round vote. Quitting mid-run offers Resume,
+which asks only for the missing answers. A moderator that gave
 up offers Retry, which keeps every answer. The members' own bus, events and ledger live in a hidden `.app/`
 folder inside the run, so the run directory holds only what the CLI would have put there.
 

@@ -10,7 +10,12 @@ final class SessionsModel {
     let paths: CouncilPaths
     private(set) var sessions: [SessionSummary] = []
     private(set) var unread: [String: Int] = [:]
-    var selectedID: String?
+    var selectedID: String? {
+        didSet {
+            if searchResult?.session.id != selectedID { searchResult = nil }
+        }
+    }
+    @ObservationIgnored private var searchResult: TranscriptSearch.Hit?
 
     private let store: SessionStore
     private var watchers: [DirectoryWatcher] = []
@@ -86,6 +91,24 @@ final class SessionsModel {
     func summary(for id: String?) -> SessionSummary? {
         guard let id else { return nil }
         return sessions.first { $0.id == id }
+    }
+
+    /// Clicking a match is a read, even if a creation sheet previously requested a start.
+    func select(_ hit: TranscriptSearch.Hit, current: SessionViewModel?) {
+        guard summary(for: hit.session.id)?.directory == hit.session.directory else { return }
+        autoStart = nil
+        if let current, current.summary.directory == hit.session.directory {
+            current.reveal(hit)
+        } else {
+            searchResult = hit
+            selectedID = hit.session.id
+        }
+    }
+
+    func takeSearchResult(for id: String) -> TranscriptSearch.Hit? {
+        guard searchResult?.session.id == id else { return nil }
+        defer { searchResult = nil }
+        return searchResult
     }
 
     func markRead(_ id: String) {

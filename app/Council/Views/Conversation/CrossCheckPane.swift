@@ -26,7 +26,7 @@ struct CrossCheckPane: View {
             HStack(spacing: 4) {
                 Text("Cross-check").font(Typography.font(17, .semibold)).foregroundStyle(Palette.ink)
                 Spacer(minLength: 4)
-                if !vm.checks.records.isEmpty { history }
+                if !vm.claimChecks.isEmpty { history }
                 Button { vm.showsCheck = false } label: { Image(systemName: "xmark") }
                     .buttonStyle(QuietButtonStyle()).help("Close cross-check")
                     .accessibilityLabel("Close cross-check")
@@ -64,7 +64,7 @@ struct CrossCheckPane: View {
 
     private var history: some View {
         Menu {
-            ForEach(vm.checks.records.reversed()) { check in
+            ForEach(vm.claimChecks.reversed()) { check in
                 Button {
                     vm.inspect(check)
                 } label: {
@@ -301,7 +301,7 @@ private struct CheckChoices: View {
     private var methodPicker: some View {
         Menu {
             ForEach(CrossCheck.Method.allCases.filter {
-                $0 != .reflection && ($0 != .changes || vm.config?.writer == draft.source.sender)
+                !$0.isDiscussion && $0 != .reflection && ($0 != .changes || vm.config?.writer == draft.source.sender)
             }, id: \.self) { method in
                 Button(method.title) { vm.checkDraft?.method = method }
             }
@@ -319,7 +319,7 @@ private struct CheckChoices: View {
             return "Ask for evidence from this project, with file paths and line numbers."
         case .changes:
             return "Each reviewer gets the same claim and inspects the files independently. Replies appear in the chat."
-        case .reasoning, .reflection:
+        case .reasoning, .reflection, .summary, .challenge:
             return "Ask for assumptions, counterexamples and any gaps in the argument."
         }
     }

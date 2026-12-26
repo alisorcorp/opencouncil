@@ -46,19 +46,11 @@ struct SidebarView: View {
     @Environment(\.newCouncilSession) private var sheet
     @AppStorage("appearance") private var appearance: Appearance = .system
     @State private var searching = false
-    @State private var query = ""
     @State private var detailsHeight: CGFloat = 0
-    @FocusState private var searchFocused: Bool
     @Binding var searchRequested: Bool
     let current: SessionViewModel?
     let live: LiveSessions?
     var collapse: () -> Void = {}
-
-    private var matches: [SessionSummary] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return sessions.sessions }
-        return sessions.sessions.filter { $0.displayTitle.localizedStandardContains(term) }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -71,30 +63,12 @@ struct SidebarView: View {
             }
             .padding(.leading, 19).padding(.trailing, 12)
             .padding(.top, 12).padding(.bottom, 17)
-            chatsHeader
-
-            // History scrolls independently of the selected chat. A short history
-            // takes only its own height, leaving the roster just below it.
-            GeometryReader { space in
-                let rows = matches
-                VStack(spacing: 0) {
-                    history(rows)
-                        .frame(height: historyHeight(rows.count, available: space.size.height))
-                    if let vm = current {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 24) {
-                                members(vm)
-                                if vm.summary.kind == .chat { SavedMomentsSection(vm: vm) }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 4)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailsHeight = $0 }
-                        }
-                        .id(vm.summary.id)
-                        .padding(.top, 24)
-                    }
-                }
+            if searching {
+                SidebarSearch(requested: $searchRequested, current: current, live: live,
+                              select: select, close: { searching = false })
+            } else {
+                chatsHeader
+                historyAndMembers
             }
             footer
         }
@@ -102,10 +76,34 @@ struct SidebarView: View {
         .background(Palette.surface.ignoresSafeArea())
         .onChange(of: searchRequested, initial: true) { _, requested in
             // A collapsed column might not have a view yet when the menu command arrives.
-            guard requested else { return }
-            searchRequested = false
-            searching = true
-            searchFocused = true
+            if requested { searching = true }
+        }
+        .onChange(of: sessions.selectedID) { searching = false }
+    }
+
+    // History scrolls independently of the selected chat. A short history
+    // takes only its own height, leaving the roster just below it.
+    private var historyAndMembers: some View {
+        GeometryReader { space in
+            let rows = sessions.sessions
+            VStack(spacing: 0) {
+                history(rows)
+                    .frame(height: historyHeight(rows.count, available: space.size.height))
+                if let vm = current {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 24) {
+                            members(vm)
+                            if vm.summary.kind == .chat { SavedMomentsSection(vm: vm) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 4)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailsHeight = $0 }
+                    }
+                    .id(vm.summary.id)
+                    .padding(.top, 24)
+                }
+            }
         }
     }
 
@@ -121,39 +119,22 @@ struct SidebarView: View {
 
     private var chatsHeader: some View {
         HStack(spacing: 2) {
-            if searching {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13)).foregroundStyle(Palette.faintText)
-                TextField("Search titles", text: $query)
-                    .font(Typography.body)
-                    .textFieldStyle(.plain)
-                    .focused($searchFocused)
-                    .padding(.leading, 6)
-                    .onAppear { searchFocused = true }
-                    .onSubmit { if let first = matches.first { select(first) } }
-                    .onExitCommand(perform: closeSearch)
-                Button(action: closeSearch) { Image(systemName: "xmark.circle.fill") }
-                    .accessibilityLabel("Close search")
-                    .help("Close search (Esc)")
-            } else {
-                sectionTitle("Chats")
-                Spacer(minLength: 4)
-                Button { searching = true } label: { Image(systemName: "magnifyingglass") }
-                    .accessibilityLabel("Search chat and verdict titles")
-                    .help("Search chat and verdict titles (⌘F)")
-                Button { sheet.wrappedValue = .verdict } label: { Image(systemName: "checkmark.bubble") }
-                    .accessibilityLabel("Ask the Council")
-                    .help("Ask the Council (⇧⌘N)")
-                Button { sheet.wrappedValue = .chat } label: { Image(systemName: "square.and.pencil") }
-                    .accessibilityLabel("New chat")
-                    .help("New chat (⌘N)")
-            }
+            sectionTitle("Chats")
+            Spacer(minLength: 4)
+            Button { searching = true } label: { Image(systemName: "magnifyingglass") }
+                .accessibilityLabel("Search chats and verdicts")
+                .help("Search titles and messages (⌘F)")
+            Button { sheet.wrappedValue = .verdict } label: { Image(systemName: "checkmark.bubble") }
+                .accessibilityLabel("Ask the Council")
+                .help("Ask the Council (⇧⌘N)")
+            Button { sheet.wrappedValue = .chat } label: { Image(systemName: "square.and.pencil") }
+                .accessibilityLabel("New chat")
+                .help("New chat (⌘N)")
         }
         .buttonStyle(QuietButtonStyle())
         .padding(.leading, 9)
         .padding(.trailing, 3)
         .frame(height: 30)
-        .background(searching ? Palette.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
         .padding(.horizontal, 10)
         .padding(.bottom, 4)
     }
@@ -163,7 +144,7 @@ struct SidebarView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if rows.isEmpty {
-                        Text(searching ? "No matching titles" : "No chats or verdicts yet")
+                        Text("No chats or verdicts yet")
                             .font(Typography.callout).foregroundStyle(Palette.faintText)
                             .padding(.horizontal, 9).frame(height: SessionRow.height)
                     }
@@ -178,32 +159,16 @@ struct SidebarView: View {
                 .padding(.horizontal, 10)
             }
             .onChange(of: sessions.selectedID, initial: true) { _, id in
-                if let id {
-                    closeSearch()
-                    proxy.scrollTo(id)
-                }
+                if let id { proxy.scrollTo(id) }
             }
             .onChange(of: detailsHeight) {
-                if query.isEmpty, let id = sessions.selectedID { proxy.scrollTo(id) }
-            }
-            .onChange(of: query) {
-                if query.isEmpty, let id = sessions.selectedID {
-                    proxy.scrollTo(id)
-                } else if let first = rows.first {
-                    proxy.scrollTo(first.id, anchor: .top)
-                }
+                if let id = sessions.selectedID { proxy.scrollTo(id) }
             }
         }
     }
 
-    private func closeSearch() {
-        searchFocused = false
-        searching = false
-        query = ""
-    }
-
     private func select(_ session: SessionSummary) {
-        closeSearch()
+        searching = false
         if sessions.selectedID == session.id {
             current?.detailMode = .conversation
         } else {

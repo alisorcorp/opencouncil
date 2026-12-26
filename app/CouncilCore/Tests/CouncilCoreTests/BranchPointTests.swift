@@ -90,6 +90,14 @@ final class BranchPointTests: XCTestCase {
         XCTAssertEqual(try CrossCheck.load(from: parent), [pending, reconsidered])
     }
 
+    func testLeanClaudeIsInheritedButCanBeChangedIndependently() throws {
+        try SessionAppState.update(in: parent) { $0.leanClaude = true }
+        let branch = try point(at: 0).create(title: "Explore", in: paths, now: now)
+        XCTAssertTrue(SessionAppState.load(from: branch).leanClaude)
+        try SessionAppState.update(in: branch) { $0.leanClaude = false }
+        XCTAssertTrue(SessionAppState.load(from: parent).leanClaude)
+    }
+
     func testFreshSessionsWithTheSameEffectiveProjectRolesAndMemberSettings() throws {
         var config = try ChatConfig.load(from: parent)
         config.writer = "codex"

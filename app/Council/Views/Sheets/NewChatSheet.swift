@@ -14,6 +14,7 @@ struct NewChatSheet: View {
     @State private var folder: URL
     @State private var selected: Set<String> = []
     @State private var writer: String?
+    @State private var leanClaude = false
     @State private var effort = "medium"
     @State private var budget = 20
     @State private var config: CouncilConfig?
@@ -28,6 +29,12 @@ struct NewChatSheet: View {
     }
 
     private var members: [CouncilConfig.Member] { config?.orderedMembers ?? [] }
+    private var canChooseLeanClaude: Bool {
+        members.contains { member in
+            selected.contains(member.name) && LaunchPlanner.canChooseLeanClaude(
+                for: member.name, backend: member.backendName, chatArgs: member.chatArgs, writer: writer)
+        }
+    }
     private var writerMissing: Bool { writer.map { !selected.contains($0) } ?? false }
     private var canCreate: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !selected.isEmpty &&
@@ -93,6 +100,17 @@ struct NewChatSheet: View {
                 }
 
                 Section {
+                    if canChooseLeanClaude {
+                        Toggle(isOn: $leanClaude) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Lean Claude launch")
+                                Text("Skip MCP servers from personal and project settings for this chat.")
+                                    .font(Typography.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .help("Keeps built-in tools, Council hooks and servers specified with --mcp-config.")
+                    }
                     Picker("Reasoning effort", selection: $effort) {
                         ForEach(Self.efforts, id: \.self) { Text($0).tag($0) }
                     }
@@ -121,7 +139,9 @@ struct NewChatSheet: View {
             }
             .padding(.horizontal, 22).padding(.vertical, 16)
         }
-        .frame(width: 560, height: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 96))
+        // Fit launch settings alongside the standard roster on larger displays.
+        // The grouped form stays scrollable on a laptop or with a longer roster.
+        .frame(width: 560, height: min(800, (NSScreen.main?.visibleFrame.height ?? 800) - 96))
         .font(Typography.body)
         .background(Palette.surface)
         .tint(Palette.accent)
@@ -175,7 +195,8 @@ struct NewChatSheet: View {
             let factory = ChatSessionFactory(paths: paths, config: config)
             let order = config.memberOrder.filter { selected.contains($0) }
             let dir = try factory.create(title: title.trimmingCharacters(in: .whitespaces), members: order,
-                                         cwd: folder, budget: budget, effort: effort, writer: writer)
+                                         cwd: folder, budget: budget, effort: effort, writer: writer,
+                                         leanClaude: leanClaude)
             SheetMemory.save(SheetMemory.Chat(members: order, effort: effort, budget: budget, writer: writer),
                              key: SheetMemory.chatKey)
             onCreate(dir)

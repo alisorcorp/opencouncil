@@ -1,7 +1,7 @@
 import Foundation
 
-/// The verdict prompts, ported verbatim from council.py so a run started in the app reads exactly as one
-/// started from the CLI. `VerdictPromptsTests` compares these with the Python source and fails on drift.
+/// `VerdictPromptsTests` compares the shared templates with council.py. The app adds round provenance
+/// when the moderator needs earlier answers from an incomplete multi-round discussion.
 ///
 /// The CLI hands a backend a system prompt and a user prompt separately. The app's members are interactive
 /// terminals with no system-prompt channel, so the two are pasted as one message that ends with the
@@ -38,8 +38,12 @@ public enum VerdictPrompts {
     {own}
     """
 
-    public static let moderatorSystem = """
-    You are the moderator of a council of AI models. Each member answered the same question independently{rounds_note}. Your job is to produce one merged verdict and to name the disagreements plainly. Do not add claims no member made unless you label them as your own view. Do not soften disagreements into vague consensus.
+    public static let moderatorSystem = moderatorInstructions(
+        participation: "Each member answered the same question independently{rounds_note}.")
+
+    private static func moderatorInstructions(participation: String, scoringGroup: String = "all members") -> String {
+    """
+    You are the moderator of a council of AI models. \(participation) Your job is to produce one merged verdict and to name the disagreements plainly. Do not add claims no member made unless you label them as your own view. Do not soften disagreements into vague consensus.
 
     Write in Markdown with exactly these sections:
 
@@ -56,8 +60,9 @@ public enum VerdictPrompts {
     One line per member: what it uniquely contributed, and anything it got wrong.
 
     ## Consensus
-    A line of the exact form `Score: NN/100` followed by one sentence explaining it. 100 means all members give substantively the same answer; around 50 means they agree on the core but differ on important specifics; below 30 means fundamentally different answers. A low score signals the reader should weigh the disagreements themselves.
+    A line of the exact form `Score: NN/100` followed by one sentence explaining it. 100 means \(scoringGroup) give substantively the same answer; around 50 means they agree on the core but differ on important specifics; below 30 means fundamentally different answers. A low score signals the reader should weigh the disagreements themselves.
     """
+    }
 
     public static let moderatorPrompt = """
     # Question put to the council
@@ -142,6 +147,60 @@ public enum VerdictPrompts {
         moderatorSystem(rounds: rounds) + "\n\n"
             + moderatorUser(question: question, rounds: rounds, answers: answers)
             + fill(postInstruction, ["name": name])
+    }
+
+    /// Keep the common prompt unchanged. Diagnostics can name the backend or contain local paths,
+    /// so anonymous runs describe the outcome without forwarding the underlying error.
+    static func moderatorPaste(name: String, question: String, history: VerdictHistory,
+                               anonymous: Bool, display: (String) -> String) -> String {
+        let rounds = history.rounds
+        let final = history.answered(in: rounds)
+        if rounds == 1 || final == history.order {
+            let entries = history.order.map { member -> (String, String?, String?) in
+                let result = history.records[rounds]?[member]
+                if let result, result.isOK { return (display(member), result.text, nil) }
+                return (display(member), nil, anonymous ? nil : result?.done.error)
+            }
+            return moderatorPaste(name: name, question: question, rounds: rounds, answers: entries)
+        }
+
+        let hasFinalComparison = final.count >= RunState.minimumAnswers
+        let system = moderatorInstructions(
+            participation: "Members were asked for independent answers in round 1 and revisions in later rounds. Some did not finish all \(rounds) planned rounds.",
+            scoringGroup: hasFinalComparison ? "all final-round respondents" : "all members with usable answers")
+        let entries = history.order.map { member in
+            let last = history.lastSuccess(member)
+            var lines = ["## \(display(member))"]
+            var status: [String] = []
+            if let last {
+                status.append("Answer from round \(last) of \(rounds).")
+                if last < rounds { status.append("No later revision.") }
+            } else {
+                status.append("No usable answer recorded.")
+            }
+            for round in 1...rounds where round > (last ?? 0) {
+                if let result = history.records[round]?[member] {
+                    status.append(result.done.isOK ? "Round \(round) has no usable text." : "Round \(round) failed.")
+                } else {
+                    status.append("No result recorded for round \(round).")
+                }
+            }
+            lines.append(status.joined(separator: " "))
+            if let last, let answer = history.records[last]?[member] { lines.append(answer.text) }
+            return lines.joined(separator: "\n\n")
+        }
+        let scoring = hasFinalComparison
+            ? "Score agreement among final-round answers only."
+            : "Fewer than two members answered the final round. Score the available positions provisionally and explain that final-round consensus cannot be established."
+        let guidance = """
+        Each member appears once with their latest usable answer, if any. Credit earlier contributions in Member notes and cite their round. Never count an earlier answer as a final-round vote or infer agreement, disagreement or withdrawal from silence. \(scoring)
+        """
+        let user = fill(moderatorPrompt, [
+            "question": question,
+            "round_note": " (latest available, \(rounds) rounds planned)",
+            "answers": ([guidance] + entries).joined(separator: "\n\n"),
+        ])
+        return system + "\n\n" + user + fill(postInstruction, ["name": name])
     }
 
     /// The order peers are shown in for a critique round: stable for a given member and round, so a prompt is

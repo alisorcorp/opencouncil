@@ -61,7 +61,9 @@ public struct CrossCheck: Codable, Identifiable, Equatable, Sendable {
     }
 
     public enum Method: String, Codable, CaseIterable, Sendable {
-        case web, files, reasoning, changes, reflection
+        case web, files, reasoning, changes, reflection, summary, challenge
+
+        public var isDiscussion: Bool { self == .summary || self == .challenge }
 
         public var title: String {
             switch self {
@@ -70,6 +72,8 @@ public struct CrossCheck: Codable, Identifiable, Equatable, Sendable {
             case .reasoning: return "Check the reasoning"
             case .changes: return "Review file changes"
             case .reflection: return "Revisit position"
+            case .summary: return "Where did we land?"
+            case .challenge: return "Challenge the consensus"
             }
         }
     }
@@ -97,6 +101,8 @@ public struct CrossCheck: Codable, Identifiable, Equatable, Sendable {
     public let method: Method
     /// For a standalone reconsideration the author sees only the responses to that question.
     public let context: [ChatAnchor]
+    /// A prior summary or an assigned counterargument is evidence, never a vote.
+    var discussionRoles: [Int: Method]?
     public var review: Turn
     public var revision: Turn?
 
@@ -161,6 +167,7 @@ public struct CrossCheck: Codable, Identifiable, Equatable, Sendable {
     /// This prompt travels over a dedicated supervisor delivery, never through
     /// mention parsing. A quote containing @all or a wrap-up request stays data.
     public func prompt(messages: [Message], directReply: Bool) throws -> String {
+        if method.isDiscussion { return try discussionPrompt(messages: messages, directReply: directReply) }
         guard let original = source.resolve(in: messages), !original.isFromUser, !original.isFromSystem else {
             throw Issue.missingSource
         }
@@ -195,8 +202,8 @@ public struct CrossCheck: Codable, Identifiable, Equatable, Sendable {
                 instruction = "Independently test the claim's reasoning. Identify any unsupported assumption and give a concrete counterexample or explain why it holds."
             case .changes:
                 instruction = "Independently review the writer’s changes in this project. Read the actual files and relevant diff. Look for concrete bugs, regressions and missing tests. Order findings by impact and cite clickable Markdown file and line references. If you see no issues, report what you checked and any gaps. Do not rely on another reviewer’s assessment."
-            case .reflection:
-                preconditionFailure("Reflections are reconsiderations")
+            case .reflection, .summary, .challenge:
+                preconditionFailure("Only checks on individual claims reach this point")
             }
         }
         let quoted = "Claim from \(source.sender):\n\(claim)" + (evidence.isEmpty ? "" : "\nEvidence:" + String(evidence.prefix(15_000)))

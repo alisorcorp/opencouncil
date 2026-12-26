@@ -8,11 +8,16 @@ public struct ChatRouter: Sendable {
     public enum Effect: Equatable, Sendable {
         /// Paste `text` into `member`'s terminal.
         case deliver(member: String, text: String)
+        /// One-shot prompts have their own ledger namespace and must never be replayed.
+        case independent(member: String, text: String, through: Int64)
+        case discussion(member: String, text: String)
         /// Append a dim system note to the bus (visible to the CLI and the transcript too).
         case note(String)
     }
 
     public let members: [String]
+    /// The saved roster can include a member whose backend this app can't launch.
+    private let mentionRoster: [String]
     /// Replies allowed **per member** per user message, as `config.json` `budget`. Each member may have this
     /// many of its own replies routed onward before the user speaks again, so one talkative member cannot
     /// spend everyone else's turns. Changing it starts the count over.
@@ -34,8 +39,19 @@ public struct ChatRouter: Sendable {
     private(set) var messages: [Message] = []
     /// Per member: how far into `messages` its last delivery went (chat.py's `last`).
     private var cursors: [String: Int] = [:]
-    /// Per member: when its pending delivery is due. Set by the first message of a burst and not extended.
-    private var due: [String: Date] = [:]
+    /// Ordinary bursts coalesce until the next independent question. Keep that
+    /// boundary even if the user speaks again before a slow member is free.
+    private enum Pending: Sendable {
+        case chat(deadline: Date, before: Int?, wrapping: Bool)
+        case independent(FrozenQuestion)
+        case discussion(IndependentRound)
+    }
+    private var pending: [String: [Pending]] = [:]
+    public private(set) var independentRound: IndependentRound?
+    private var answering: [String: ChatAnchor] = [:]
+    /// Discuss shares selected answers only. Leave other intervening posts
+    /// (e.g. a requested check) available to the next ordinary delivery.
+    private var shared: [String: IndexSet] = [:]
     private var round: ReactionRound?
     /// The "not routed during wrap-up" note is posted once per wrap, not once per late mention.
     private var warnedAboutWrapMentions = false
@@ -45,11 +61,14 @@ public struct ChatRouter: Sendable {
     /// its own would leave the cursors measuring the whole log while the buffer held only what arrived next, and
     /// the slice in `tick` would come back empty. Seeded history is context for the reaction pass and a floor for
     /// the cursors; it is never routed, so reopening a chat re-delivers nothing.
-    public init(members: [String], budget: Int, history: [Message] = [], coalesce: TimeInterval = 4) {
+    public init(members: [String], budget: Int, history: [Message] = [], coalesce: TimeInterval = 4,
+                independentRound: IndependentRound? = nil, mentionRoster: [String]? = nil) {
         self.members = members
+        self.mentionRoster = mentionRoster ?? members
         self.budget = budget
         self.coalesce = coalesce
         self.messages = history
+        self.independentRound = independentRound?.restored(in: history)
         for m in members { cursors[m] = history.count }
     }
 
@@ -57,7 +76,8 @@ public struct ChatRouter: Sendable {
 
     /// Records new bus messages and routes them. Returns the notes to post; deliveries follow from `tick`.
     @discardableResult
-    public mutating func append(_ new: [Message], now: Date = Date(), contextOnly: IndexSet = []) -> [Effect] {
+    public mutating func append(_ new: [Message], now: Date = Date(), contextOnly: IndexSet = [],
+                                independent: IndexSet = []) -> [Effect] {
         var effects: [Effect] = []
         for (offset, m) in new.enumerated() {
             messages.append(m)
@@ -67,40 +87,49 @@ public struct ChatRouter: Sendable {
                 round?.contextOnly.insert(messages.count - 1)
                 continue
             }
-            effects += route(m, now: now)
+            effects += route(m, now: now, independently: independent.contains(offset))
         }
         return effects
     }
 
     /// chat.py `Router.route`. An unreadable record routes nothing: whatever mentions it carried did not
     /// survive either, and the only text it has is the app's account of failing to read it.
-    private mutating func route(_ m: Message, now: Date) -> [Effect] {
+    private mutating func route(_ m: Message, now: Date, independently: Bool) -> [Effect] {
         guard !m.isNote, !m.isUnreadable else { return [] }
         var effects: [Effect] = []
         var targets: [String]
         if m.isFromUser {
-            // A blockquote is context, even if the quoted author said “wrap it up”.
-            let request = m.text.contains("> ")
-                ? m.text.components(separatedBy: "\n").filter { !$0.hasPrefix("> ") }.joined(separator: "\n")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                : m.text
-            wrapping = ChatRouter.isWrapUp(request)
+            wrapping = ChatRouter.isWrapUpRequest(m.text)
             spent = [:]
             noticed = []
             targets = (m.to.isEmpty ? members : m.to).filter { $0 != Message.userSender }
             round = nil
+            independentRound = nil
             warnedAboutWrapMentions = false
         } else {
+            // A late answer is still an independent turn even after the user
+            // moved on. It cannot mention peers or join the new reaction pass.
+            if let question = answering[m.sender] {
+                if question == independentRound?.question, independentRound?.waiting.contains(m.sender) == true,
+                   !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    independentRound?.replies.removeAll { $0.sender == m.sender }
+                    independentRound?.replies.append(ChatAnchor(index: messages.count - 1, message: m))
+                }
+                round?.contextOnly.insert(messages.count - 1)
+                return []
+            }
+            guard independentRound == nil else { return [] }
+            let addresses = Mentions.memberTargets(for: m, roster: mentionRoster)
             if wrapping {
                 // The council is writing its closing statements; a late @mention would start a new thread.
-                let late = m.to.contains { $0 != m.sender && $0 != Message.userSender }
+                let late = addresses.contains { $0 != m.sender && $0 != Message.userSender }
                 if late, !warnedAboutWrapMentions {
                     warnedAboutWrapMentions = true
                     return [.note("mentions are not routed during wrap-up")]
                 }
                 return []
             }
-            targets = m.to.filter { $0 != m.sender && $0 != Message.userSender }
+            targets = addresses.filter { $0 != m.sender && $0 != Message.userSender }
             if targets.isEmpty { return [] }
             if spent[m.sender, default: 0] >= budget {
                 if noticed.insert(m.sender).inserted {
@@ -111,7 +140,19 @@ public struct ChatRouter: Sendable {
             spent[m.sender, default: 0] += 1
         }
         let delivered = targets.filter { members.contains($0) && !muted.contains($0) }
-        for t in delivered where due[t] == nil { due[t] = now.addingTimeInterval(coalesce) }
+        if m.isFromUser && independently && !wrapping {
+            freeze(m, for: delivered, now: now)
+            return []
+        }
+        for t in delivered {
+            var deadline = now.addingTimeInterval(coalesce)
+            if case .chat(let original, nil, let wrap) = pending[t]?.last {
+                guard wrapping != wrap else { continue }
+                pending[t]?.removeLast()
+                deadline = original
+            }
+            pending[t, default: []].append(.chat(deadline: deadline, before: nil, wrapping: wrapping))
+        }
         if m.isFromUser {
             // A question put to the whole council gets the reaction pass; one addressed to a single member is
             // answered by that member, and nobody is asked to react to the answer.
@@ -125,22 +166,82 @@ public struct ChatRouter: Sendable {
 
     // MARK: deliveries
 
+    private mutating func freeze(_ message: Message, for targets: [String], now: Date) {
+        let question = ChatAnchor(index: messages.count - 1, message: message)
+        independentRound = IndependentRound(question: question, members: targets)
+        let frozen = FrozenQuestion(question: question, messages: messages, deadline: now.addingTimeInterval(coalesce))
+        for member in members {
+            // Even someone outside the audience can have a prior burst waiting.
+            // Its delivery must stop before this question.
+            if case .chat(let deadline, nil, let wrap) = pending[member]?.last {
+                pending[member]?.removeLast()
+                pending[member]?.append(.chat(deadline: deadline, before: question.index, wrapping: wrap))
+            }
+            if targets.contains(member) { pending[member, default: []].append(.independent(frozen)) }
+        }
+    }
+
+    /// Claim the offer before scheduling anything. A busy recipient can take
+    /// their turn later, but a second click cannot enqueue a second pass.
+    @discardableResult
+    public mutating func discuss(_ question: ChatAnchor, available: Set<String>) -> Bool {
+        let eligible = available.intersection(members).subtracting(muted)
+        guard let held = independentRound, held.question == question, held.canDiscuss(available: eligible) else {
+            return false
+        }
+        independentRound = nil
+        for reply in held.replies where eligible.contains(reply.sender) {
+            pending[reply.sender, default: []].append(.discussion(held))
+            spent[reply.sender, default: 0] += 1
+        }
+        return true
+    }
+
     /// Deliveries whose coalescing window has passed, for members that can take a prompt right now. `ready` keeps
     /// one prompt in flight per member: a member that is working stays queued until it comes back.
     public mutating func tick(now: Date = Date(), ready: Set<String>) -> [Effect] {
         var effects: [Effect] = []
         for member in members {
-            guard let deadline = due[member], deadline <= now, ready.contains(member), !muted.contains(member) else { continue }
-            let cursor = cursors[member] ?? 0
-            let fresh = messages[min(cursor, messages.count)...].filter { $0.sender != member && $0.isContent }
-            cursors[member] = messages.count
-            due[member] = nil
-            guard !fresh.isEmpty else { continue }
-            // A delivery queued before this question may be going to someone outside the round.
-            if round?.waiting.contains(member) == true { round?.started.insert(member) }
-            effects.append(.deliver(member: member, text: Briefing.delivery(
-                name: member, messages: fresh, wrapping: wrapping,
-                directReply: directReplyMembers.contains(member), members: members)))
+            guard let next = pending[member]?.first, ready.contains(member), !muted.contains(member) else { continue }
+            let direct = directReplyMembers.contains(member)
+            switch next {
+            case .independent(let frozen):
+                guard frozen.deadline <= now else { continue }
+                pending[member]?.removeFirst()
+                let question = frozen.question
+                answering[member] = question
+                cursors[member] = question.index + 1
+                shared[member] = nil
+                let text = frozen.prompt(for: member, message: messages[question.index], directReply: direct)
+                effects.append(.independent(member: member, text: text, through: question.id))
+                continue
+            case .discussion(let held):
+                pending[member]?.removeFirst()
+                let others = held.replies.filter { $0.sender != member }
+                shared[member, default: []].formUnion(IndexSet(others.map(\.index)))
+                // A fresh terminal after reopening has no memory of the question.
+                let text = "The user opened discussion of this question:\n\n\(messages[held.question.index].text)\n\n"
+                    + Briefing.reaction(name: member, messages: others.map { messages[$0.index] },
+                                        directReply: direct, members: members)
+                effects.append(.discussion(member: member, text: text))
+                continue
+            case .chat(let deadline, let before, let wrap):
+                guard deadline <= now else { continue }
+                pending[member]?.removeFirst()
+                let end = before ?? messages.count
+                let seen = shared.removeValue(forKey: member) ?? []
+                let cursor = cursors[member] ?? 0
+                let fresh = messages[min(cursor, end)..<end].indices.compactMap { index -> Message? in
+                    let m = messages[index]
+                    return !seen.contains(index) && m.sender != member && m.isContent ? m : nil
+                }
+                cursors[member] = end
+                guard !fresh.isEmpty else { continue }
+                if before == nil, round?.waiting.contains(member) == true { round?.started.insert(member) }
+                effects.append(.deliver(member: member, text: Briefing.delivery(
+                    name: member, messages: fresh, wrapping: before == nil ? wrapping : wrap,
+                    directReply: direct, members: members)))
+            }
         }
         effects += reactionEffects(now: now, ready: ready)
         return effects
@@ -169,20 +270,31 @@ public struct ChatRouter: Sendable {
                 name: member, messages: others, directReply: directReplyMembers.contains(member), members: members)))
             spent[member, default: 0] += 1
             cursors[member] = messages.count
-            due[member] = nil
+            pending[member] = nil
         }
         return effects
     }
 
     /// A member's turn ended. The reaction pass waits for all of them before it opens.
     public mutating func memberFinished(_ member: String) {
+        if let question = answering.removeValue(forKey: member), question == independentRound?.question {
+            independentRound?.waiting.remove(member)
+        }
         guard round?.started.contains(member) == true else { return }
         round?.waiting.remove(member)
     }
 
     /// A member will not answer this round (it exited, is stuck on a dialog, or was muted mid-round): the pass
     /// closes without it instead of waiting forever.
-    public mutating func memberUnavailable(_ member: String) {
+    public mutating func memberUnavailable(_ member: String, inFlight: Bool = false) {
+        independentRound?.waiting.remove(member)
+        // A mute or dialog can happen mid-answer. Continue suppressing its
+        // mentions even if the user has moved on by the time the post arrives.
+        if !inFlight { answering[member] = nil }
+        pending[member]?.removeAll {
+            if case .chat = $0 { return false }
+            return true
+        }
         round?.waiting.remove(member)
         round?.delivered.remove(member)
         round?.started.remove(member)
@@ -192,8 +304,8 @@ public struct ChatRouter: Sendable {
 
     public mutating func mute(_ member: String) {
         muted.insert(member)
-        due[member] = nil
-        memberUnavailable(member)
+        pending[member] = nil
+        memberUnavailable(member, inFlight: true)
     }
 
     public mutating func unmute(_ member: String) { muted.remove(member) }
@@ -209,7 +321,24 @@ public struct ChatRouter: Sendable {
     public func repliesLeft(for member: String) -> Int { max(budget - spent[member, default: 0], 0) }
 
     /// Whether a delivery is queued or in flight for `member` (the composer shows it as "queued").
-    public func hasPendingDelivery(for member: String) -> Bool { due[member] != nil }
+    public func hasPendingDelivery(for member: String) -> Bool { pending[member]?.isEmpty == false }
+
+    public func hasIndependentQuestion(for member: String) -> Bool {
+        pending[member]?.contains {
+            if case .independent = $0 { return true }
+            return false
+        } == true
+    }
+
+    /// A quoted “wrap it up” is context. Keep the composer's eligibility
+    /// preview and the router on exactly the same request text.
+    public static func isWrapUpRequest(_ text: String) -> Bool {
+        let request = text.contains("> ")
+            ? text.components(separatedBy: "\n").filter { !$0.hasPrefix("> ") }.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            : text
+        return isWrapUp(request)
+    }
 
     private static let wrapRegex = try! NSRegularExpression(
         pattern: #"\bwrap(?:ping)?\s+(?:it|this|things)?\s*up\b|^/wrap\b"#, options: [.caseInsensitive])

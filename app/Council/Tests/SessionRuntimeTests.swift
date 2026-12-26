@@ -48,6 +48,160 @@ final class SessionRuntimeTests: XCTestCase {
     }
 
     @MainActor
+    func testIndependentQuestionWaitsForLateBriefingAndOnlyDiscussSharesReplies() async throws {
+        let fixture = try chat()
+        let dir = fixture.directory
+        var config = fixture.config
+        config.members["peer"] = .init(name: "peer", backend: "codex", chatArgs: ["-c", "exec /bin/cat >/dev/null"])
+        config.order.append("peer")
+        try JSONEncoder().encode(config).write(to: dir.appending(path: "config.json"))
+        let live = LiveSessions(launchEnvironment: environment)
+        let summary = try XCTUnwrap(SessionStore.chatSummary(directory: dir))
+        let vm = SessionViewModel(summary: summary, live: live)
+        vm.open()
+        defer { vm.close(); live.stopAll() }
+        vm.draft = "@c Just you"
+        XCTAssertFalse(vm.canAskIndependently)
+        vm.draft = "Which route?"
+        XCTAssertTrue(vm.canAskIndependently)
+        vm.askIndependently = true
+        vm.startMembers(resume: true)
+        let rt = try XCTUnwrap(vm.runtime)
+        let ledger = DeliveryLedger(directory: dir)
+        func finish(_ member: String, _ message: String) throws {
+            try hook("UserPromptSubmit", in: dir, member: member)
+            try rt.post(message, as: member)
+            try hook("Stop", in: dir, member: member)
+        }
+        XCTAssertTrue(vm.send(vm.draft, quoting: "wrap it up @c"))
+        XCTAssertFalse(vm.askIndependently)
+        try hook("SessionStart", in: dir)
+        try await waitUntil { rt.hasDeliveryInFlight(for: "c") }
+        try finish("c", "Hello")
+        try await waitUntil { ledger.open().first?.id.hasPrefix("independent-") == true }
+        let prompt = try XCTUnwrap(ledger.open().first)
+        XCTAssertNil(prompt.autoTagPeers)
+        try finish("c", "Take the train @peer")
+        try await waitUntil { vm.independentRound?.waiting == ["peer"] }
+        XCTAssertFalse(vm.canDiscuss)
+        XCTAssertTrue(ledger.open().isEmpty)
+
+        try hook("SessionStart", in: dir, member: "peer")
+        try await waitUntil { rt.hasDeliveryInFlight(for: "peer") }
+        XCTAssertFalse(try XCTUnwrap(ledger.open().first?.text).contains("transcript.md"))
+        try finish("peer", "Late hello")
+        try await waitUntil { ledger.open().first?.id.hasPrefix("independent-") == true }
+        let delayed = try XCTUnwrap(ledger.open().first)
+        XCTAssertEqual(delayed.member, "peer")
+        XCTAssertEqual(delayed.upToMessageId, prompt.upToMessageId)
+        XCTAssertTrue(delayed.text?.contains("Which route?") == true)
+        XCTAssertFalse(delayed.text?.contains("Take the train") == true)
+        try finish("peer", "Take the bus @all")
+        try await waitUntil { vm.canDiscuss }
+        XCTAssertTrue(ledger.open().isEmpty)
+        XCTAssertEqual(SessionAppState.load(from: dir).independentRound?.replies.count, 2)
+        vm.discuss()
+        vm.discuss()
+        XCTAssertFalse(vm.canDiscuss)
+        XCTAssertNil(SessionAppState.load(from: dir).independentRound)
+        XCTAssertEqual(ledger.open().count, 2)
+        for turn in ledger.open() {
+            XCTAssertTrue(turn.id.hasPrefix("independent-discussion-"))
+            let text = try XCTUnwrap(turn.text)
+            XCTAssertTrue(text.contains(turn.member == "c" ? "Take the bus" : "Take the train"))
+            XCTAssertFalse(text.contains("Late hello"))
+        }
+        XCTAssertEqual(try Bus(directory: dir).readAll().filter(\.isFromUser).count, 1)
+    }
+
+    @MainActor
+    func testOneReviewerCanSummarizeThenChallengeWithNoPeerPingsOrReplays() async throws {
+        let fixture = try chat()
+        var cfg = fixture.config
+        cfg.order.append("peer")
+        cfg.members["peer"] = .init(name: "peer", backend: "codex", chatArgs: ["-c", "exec /bin/cat >/dev/null"])
+        let dir = fixture.directory
+        try JSONEncoder().encode(cfg).write(to: dir.appending(path: "config.json"))
+        let bus = Bus(directory: dir)
+        try bus.append(sender: "user", text: "How many shows?", members: cfg.order)
+        try bus.append(sender: "c", text: "Four shows.", members: cfg.order)
+        try bus.append(sender: "peer", text: "Agreed.", members: cfg.order)
+        let live = LiveSessions(launchEnvironment: environment)
+        let summary = try XCTUnwrap(SessionStore.chatSummary(directory: dir))
+        let vm = SessionViewModel(summary: summary, live: live)
+        vm.open()
+        defer { live.stopAll(); vm.close() }
+        try await waitUntil { vm.discussionReady }
+        XCTAssertFalse(vm.isLive)
+        vm.requestDiscussion(.summary, reviewer: "c")
+        let rt = try XCTUnwrap(vm.runtime)
+        let ledger = DeliveryLedger(directory: dir)
+        XCTAssertFalse(vm.showsCheck)
+        XCTAssertFalse(vm.discussionReady)
+        XCTAssertEqual(vm.checks.pending.map(\.recipient), ["c"])
+        for name in cfg.order { try hook("SessionStart", in: dir, member: name) }
+        try await waitUntil { ledger.open().count == 2 }
+        for name in cfg.order {
+            try hook("UserPromptSubmit", in: dir, member: name)
+            try rt.post("Hello from \(name)", as: name)
+            try hook("Stop", in: dir, member: name)
+        }
+        try await waitUntil { vm.checks.pending.first?.current.status == .running && ledger.open().count == 1 }
+        let request = try XCTUnwrap(ledger.open().first)
+        XCTAssertEqual(request.member, "c")
+        XCTAssertNil(request.autoTagPeers)
+        XCTAssertTrue(request.text?.contains("## Open questions") == true)
+        XCTAssertFalse(request.text?.contains("Hello from") == true)
+        try hook("UserPromptSubmit", in: dir)
+        try rt.post("## Recommendation\n- Four shows. [M2] [M3]\n## Agreement\n- @peer agrees. [M3]", as: "c")
+        try hook("Stop", in: dir)
+        try await waitUntil { vm.discussionReady && vm.discussionReview(at: 5) != nil }
+        XCTAssertEqual(vm.connectionLabel(at: 3), "Both members connected")
+        XCTAssertNil(vm.connectionLabel(at: 4))
+        XCTAssertEqual(vm.discussionReview(at: 5)?.method, .summary)
+        XCTAssertTrue(vm.claimChecks.isEmpty)
+        XCTAssertNil(vm.checkForReply(5))
+        XCTAssertEqual(rt.routerStatus.budgetLeft, rt.routerStatus.budget)
+        vm.requestDiscussion(.challenge, reviewer: "peer")
+        try await waitUntil { vm.checks.pending.first?.current.status == .running }
+        let counter = try XCTUnwrap(ledger.open().first)
+        XCTAssertEqual(counter.member, "peer")
+        XCTAssertTrue(counter.text?.contains("## Strongest objection") == true)
+        XCTAssertTrue(counter.text?.contains("earlier summary, not a vote") == true)
+        try hook("UserPromptSubmit", in: dir, member: "peer")
+        try rt.post("## Strongest objection\n- Four shows need a break. [M2]", as: "peer")
+        try hook("Stop", in: dir, member: "peer")
+        try await waitUntil { vm.discussionReady && vm.discussionReview(at: 6) != nil }
+        XCTAssertTrue(ledger.open().isEmpty)
+        XCTAssertEqual(rt.routerStatus.budgetLeft, rt.routerStatus.budget)
+        vm.stopMembers()
+        let messages = try bus.readAll()
+        XCTAssertEqual(messages.filter(\.isFromUser).count, 1)
+        let reopened = SessionViewModel(summary: summary)
+        reopened.open()
+        defer { reopened.close() }
+        try await waitUntil { reopened.messages.count == messages.count }
+        let saved = try XCTUnwrap(reopened.discussionReview(at: 5))
+        XCTAssertEqual(reopened.discussionReview(at: 6)?.method, .challenge)
+        let report = DiscussionReport(text: messages[5].text, request: saved, messages: messages)
+        XCTAssertEqual(report.points.first?.references.map(\.index), [1, 2])
+        reopened.saveSummaryDecision(report, at: 5)
+        XCTAssertEqual(reopened.decisionDraft?.initial?.decision, "Four shows.")
+        XCTAssertEqual(reopened.decisionDraft?.initial?.source?.anchor.index, 5)
+        XCTAssertTrue(reopened.expandedReports.isEmpty)
+        reopened.jump(to: 5)
+        XCTAssertEqual(reopened.expandedReports, [saved.id])
+        XCTAssertFalse(reopened.showConnectionMessages)
+        reopened.jump(to: 3)
+        XCTAssertTrue(reopened.showConnectionMessages)
+        XCTAssertTrue(reopened.isQuietNote(Message(id: 22, ts: "", sender: "system", kind: "note", text: "peer had nothing to add")))
+        XCTAssertFalse(reopened.isQuietNote(Message(id: 23, ts: "", sender: "peer", text: "peer had nothing to add")))
+        XCTAssertFalse(reopened.isQuietNote(Message(id: 24, ts: "", sender: "system", kind: "note", text: "peer failed")))
+        XCTAssertFalse(reopened.isLive)
+        XCTAssertEqual(try bus.readAll(), messages)
+    }
+
+    @MainActor
     func testCheckWaitsForBriefingAndMatchesOnlyItsOwnDelivery() async throws {
         let fixture = try chat()
         var config = fixture.config

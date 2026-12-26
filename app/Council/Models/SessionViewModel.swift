@@ -80,10 +80,13 @@ final class SessionViewModel {
     /// What the user has typed but not sent. It lives here, not in the composer, so switching to a member's
     /// terminal and back does not throw the draft away; it is saved with the session's app state too.
     var draft: String = ""
+    /// A one-shot composer choice. Failed sends leave the draft and choice intact.
+    var askIndependently = false
     var quotedPassage: String?
     var decisionDraft: DecisionDraft?
     var composerFocus = 0
     var pendingJump: Int?
+    var pendingSearch: TranscriptSearch.Hit?
     var branchPoint: BranchPoint?
     let branchOrigin: BranchOrigin?
     var chatTab: ChatTab = .conversation
@@ -92,6 +95,9 @@ final class SessionViewModel {
     var checkDraft: CheckDraft?
     var checkSelection: UUID?
     var checkError: String?
+    var discussionError: String?
+    var expandedReports: Set<UUID> = []
+    var showConnectionMessages = false
     let checks: CheckBook
     var bookmarks: Set<MessageBookmark> { appState.bookmarks }
     var greetings: Set<ChatAnchor> { runtime?.appState.greetings ?? appState.greetings }
@@ -193,9 +199,31 @@ final class SessionViewModel {
 
     func jump(to index: Int) {
         guard messages.indices.contains(index) else { return }
+        if isGreeting(index) { showConnectionMessages = true }
+        // The match may be in a section hidden under the recommendation.
+        if let report = discussionReview(at: index) { expandedReports.insert(report.id) }
         detailMode = .conversation
         chatTab = .conversation
         pendingJump = index
+    }
+
+    /// The tail and the verdict loader both deliver history asynchronously.
+    /// Only jump after validating the result against the content being shown.
+    func reveal(_ hit: TranscriptSearch.Hit) {
+        guard hit.session.directory == summary.directory else { return }
+        detailMode = .conversation
+        pendingSearch = hit
+        if summary.kind == .chat {
+            showsCheck = false
+            chatTab = .conversation
+            if !messages.isEmpty { resolveChatSearch() }
+        }
+    }
+
+    private func resolveChatSearch() {
+        guard case .message(let anchor) = pendingSearch?.target else { return }
+        pendingSearch = nil
+        if anchor.resolve(in: messages) != nil { jump(to: anchor.index) }
     }
 
     func branch(from index: Int) {
@@ -228,6 +256,19 @@ final class SessionViewModel {
     }
 
     // MARK: members
+
+    var leanClaude: Bool {
+        get { runtime?.appState.leanClaude ?? appState.leanClaude }
+        set {
+            guard !isLive, config?.canChooseLeanClaude == true else { return }
+            // The next launch reads from disk. Only show the new choice after saving it.
+            do {
+                appState = try SessionAppState.update(in: summary.directory) { $0.leanClaude = newValue }
+            } catch {
+                startError = "Couldn’t save the Claude launch setting. \(error.localizedDescription)"
+            }
+        }
+    }
 
     /// Launches this chat's members inside the app. Refused past the live-session cap, or when another router
     /// (the CLI, or another window) holds this chat. `resume` continues each member's previous CLI session.
@@ -328,28 +369,86 @@ final class SessionViewModel {
 
     // MARK: sending
 
+    private var launchableMembers: [String] {
+        guard let config else { return summary.memberOrder }
+        return config.order.filter { name in
+            config.members[name].flatMap { MemberLaunchSpec(name: name, member: $0) } != nil
+        }
+    }
+
+    private var availableForIndependent: Set<String> {
+        runtime?.availableForIndependent ?? Set(launchableMembers.filter { !isMuted($0) })
+    }
+
+    func routing(for text: String) -> ComposerRouting {
+        let members = config?.order ?? summary.memberOrder
+        let launchable = launchableMembers
+        return ComposerRouting(text: text, members: members, muted: Set(members.filter { isMuted($0) }),
+                               launchable: launchable, available: runtime?.availableForIndependent ?? Set(launchable),
+                               live: isLive)
+    }
+
+    var canAskIndependently: Bool { routing(for: draft).canAskIndependently }
+
+    var independentRound: IndependentRound? {
+        if let runtime { return runtime.independentRound }
+        return appState.independentRound?.restored(in: messages)
+    }
+
+    var canDiscuss: Bool { independentRound?.canDiscuss(available: availableForIndependent) == true }
+
+    func discuss() {
+        guard let held = independentRound, canDiscuss else { return }
+        sendError = nil
+        if !isLive { startMembers(resume: wasLive) }
+        guard let runtime else { return }
+        do {
+            try runtime.discuss(held.question)
+            appState.independentRound = runtime.independentRound
+        } catch {
+            sendError = "Could not open discussion. \(error.localizedDescription)"
+        }
+    }
+
     /// Posts the user's message. Sending is what makes a read-only chat live: members start, get briefed and
     /// then receive the message. If they cannot start (no free slot, missing folder) the message is still
     /// written to the log, so nothing the user typed is lost and the CLI can pick the chat up.
     @discardableResult
-    func send(_ text: String, quoting quote: String? = nil) -> Bool {
+    func send(_ text: String, quoting quote: String? = nil, confirmedRecipients: [String]? = nil) -> Bool {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty, summary.kind == .chat else { return false }
         let post = quote.map { passage in
             passage.components(separatedBy: .newlines).map { "> " + $0 }.joined(separator: "\n") + "\n\n" + message
         } ?? message
         sendError = nil
+        let route = routing(for: message)
+        let independently = askIndependently && !route.wrapping
+        if let problem = route.problem(independently: independently) {
+            sendError = problem
+            return false
+        }
+        if let unknown = route.unknown.first, confirmedRecipients != route.recipients {
+            sendError = "@\(unknown.spelling) isn’t in this chat. Check the recipients before sending."
+            return false
+        }
         // Resume when there is something to resume. The banner above the composer offers it, but answering the
         // question in the box is the same act — and starting fresh here threw away every member's CLI session
         // without saying so, leaving them to read the chat back before they could answer.
         if !isLive { startMembers(resume: wasLive) }
         do {
+            // An offline post would silently hand an independent question to
+            // an ordinary CLI router. Let the user retry with the draft intact.
+            if independently && (runtime == nil || !routing(for: message).canAskIndependently) {
+                sendError = "Couldn’t start two members. Your independent question is still in the composer."
+                return false
+            }
             if let rt = runtime {
-                try rt.post(post, routingText: message)
+                try rt.post(post, routingText: message, independently: independently)
             } else {
                 try Bus(directory: summary.directory).append(sender: Message.userSender, text: post,
-                                                             members: config?.order ?? [], routingText: message)
+                                                             members: route.members, routingText: message)
             }
+            askIndependently = false
             return true
         } catch {
             sendError = error.localizedDescription
@@ -435,6 +534,7 @@ final class SessionViewModel {
                 if let layout {
                     self.messages = batch
                     self.conversation = layout
+                    self.resolveChatSearch()
                 } else {
                     self.messages.append(contentsOf: batch)
                     self.conversation.append(batch)

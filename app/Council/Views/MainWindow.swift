@@ -148,6 +148,10 @@ struct MainWindow: View {
         }
         vm.open()
         current = vm
+        if let hit = sessions.takeSearchResult(for: summary.id) {
+            vm.reveal(hit)
+            return
+        }
         if summary.id == initialSelection {
             if let initialDetail { vm.detailMode = initialDetail }
             // Starting members mutates observable state; do it after this view update, like a button click would.
@@ -194,7 +198,7 @@ struct DetailView: View {
             case .conversation:
                 switch vm.summary.kind {
                 case .chat: ConversationView(vm: vm).id(vm.summary.id)
-                case .verdict: VerdictView(vm: vm)
+                case .verdict: VerdictView(vm: vm).id(vm.summary.id)
                 }
             }
         } else {

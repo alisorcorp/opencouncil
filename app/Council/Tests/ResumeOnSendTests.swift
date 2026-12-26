@@ -68,6 +68,21 @@ final class ResumeOnSendTests: XCTestCase {
     }
 
     @MainActor
+    func testStoppedChatCanChooseLeanClaudeAndStillResume() throws {
+        let dir = try makeChat(wasLive: true)
+        let vm = try viewModel()
+        XCTAssertFalse(vm.leanClaude)
+        vm.leanClaude = true
+        XCTAssertTrue(vm.leanClaude)
+        XCTAssertTrue(vm.wasLive)
+        let state = SessionAppState.load(from: dir)
+        XCTAssertTrue(state.leanClaude)
+        XCTAssertEqual(state.sessionIds, ["claude": "69ab278f", "codex": "01a0940a"])
+        vm.leanClaude = false
+        XCTAssertFalse(SessionAppState.load(from: dir).leanClaude)
+    }
+
+    @MainActor
     func testSendOnlySucceedsWhenThePostWasSaved() throws {
         let dir = try makeChat(wasLive: false)
         let summary = try XCTUnwrap(SessionStore.chatSummary(directory: dir))

@@ -53,6 +53,35 @@ final class LaunchPlanTests: XCTestCase {
         XCTAssertTrue(plan.isResume)
     }
 
+    func testLeanClaudeOnlyChangesAutomaticMCPOnLaunchAndResume() throws {
+        let spec = MemberLaunchSpec(name: "author", backend: .claude,
+                                    chatArgs: ["--permission-mode", "acceptEdits", "--allowedTools", "WebSearch",
+                                               "WebFetch", "--effort", "high", "--mcp-config", "chosen.json"],
+                                    model: "opus")
+        for resume in [nil, "previous"] {
+            for writer in [nil, "author"] {
+                var ctx = context(resume: resume)
+                ctx.writer = writer
+                var expected = try LaunchPlanner.plan(member: spec, context: ctx)
+                XCTAssertFalse(expected.arguments.contains("--strict-mcp-config"))
+                expected.arguments.insert("--strict-mcp-config", at: spec.chatArgs.count)
+                ctx.leanClaude = true
+                XCTAssertEqual(try LaunchPlanner.plan(member: spec, context: ctx), expected)
+            }
+        }
+    }
+
+    func testLeanClaudeLeavesExplicitStrictLaunchesAndOtherCLIsAlone() throws {
+        let strict = MemberLaunchSpec(name: "custom", backend: .claude, chatArgs: ["--strict-mcp-config"])
+        let others = try specs().values.filter { $0.backend != .claude }
+        for spec in [strict] + others {
+            var ctx = context()
+            let original = try LaunchPlanner.plan(member: spec, context: ctx)
+            ctx.leanClaude = true
+            XCTAssertEqual(try LaunchPlanner.plan(member: spec, context: ctx), original)
+        }
+    }
+
     /// The launch line is the only place a claude member's model can go: the settings file is a copy of the
     /// user's own, model included, so a `model` in council.toml that never reaches here changes the label and
     /// nothing else. Every claude member in every chat ran the user's own default for exactly that reason.

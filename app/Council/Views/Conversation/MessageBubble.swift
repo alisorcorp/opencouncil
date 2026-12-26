@@ -84,7 +84,13 @@ struct MessageBubble: View {
                         .padding(.trailing, -5)
                 }
             }
-            prose(passage: passage)
+            if let session, let request = session.discussionReview(at: index), passage == nil {
+                DiscussionAnswer(vm: session, request: request, message: message, index: index) {
+                    prose()
+                }
+            } else {
+                prose(passage: passage)
+            }
             if let session { checkLinks(session) }
         }
         .padding(.horizontal, 15)

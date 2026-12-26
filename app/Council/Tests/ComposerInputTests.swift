@@ -8,6 +8,7 @@ final class ComposerInputTests: XCTestCase {
         var text = ""
         var mention: ComposerTextView.MentionQuery?
         var completion: String?
+        var correction: ComposerTextView.Correction?
         var composing = false
         var submissions = 0
         var navigation = 0
@@ -22,6 +23,7 @@ final class ComposerInputTests: XCTestCase {
             text: Binding(get: { draft.text }, set: { draft.text = $0 }),
             mention: Binding(get: { draft.mention }, set: { draft.mention = $0 }),
             completion: Binding(get: { draft.completion }, set: { draft.completion = $0 }),
+            correction: Binding(get: { draft.correction }, set: { draft.correction = $0 }),
             isComposing: Binding(get: { draft.composing }, set: { draft.composing = $0 }),
             onSubmit: { draft.submissions += 1 },
             onNavigationKey: { _ in draft.navigation += 1; return true }).makeCoordinator()
@@ -54,7 +56,8 @@ final class ComposerInputTests: XCTestCase {
     @MainActor
     func testOnlyOffersMentionsAtRouterBoundaries() {
         let view = NSTextView()
-        for text in ["email@codex", "https://example.com/@codex", "(@codex", "🙃@codex", "@codex."] {
+        for text in ["email@codex", "https://example.com/@codex", "(@codex", "🙃@codex", "@codex.",
+                     "> @codex", "text `say @codex", "```js\n @codex", "~~~sh\n@dsh"] {
             view.string = text
             view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
             XCTAssertNil(ComposerTextView.MentionQuery.atCaret(in: view), text)
@@ -66,6 +69,30 @@ final class ComposerInputTests: XCTestCase {
             XCTAssertEqual(query?.prefix, "test_1-a")
             XCTAssertEqual(query?.range, (text as NSString).range(of: "@Test_1-a"))
         }
+    }
+
+    @MainActor
+    func testCorrectionEditsOnlyTheAddressAndKeepsUndoAndCaret() throws {
+        let draft = Draft()
+        let (view, coordinator) = editor(draft)
+        let original = "🙃 @codx, see `ping @codx`"
+        draft.text = original
+        view.string = original
+        view.setSelectedRange(NSRange(location: original.utf16.count, length: 0))
+        let edit = ComposerTextView.Correction(original: original,
+                                               range: (original as NSString).range(of: "@codx"),
+                                               replacement: "@codex")
+        let undo = try XCTUnwrap(view.undoManager)
+        draft.correction = edit
+        coordinator.correctAfterUpdate(edit)
+        let done = expectation(description: "correction applied")
+        DispatchQueue.main.async { done.fulfill() }
+        wait(for: [done], timeout: 2)
+        XCTAssertEqual(draft.text, "🙃 @codex, see `ping @codx`")
+        XCTAssertEqual(view.selectedRange().location, draft.text.utf16.count)
+        XCTAssertNil(draft.correction)
+        undo.undo()
+        XCTAssertEqual(view.string, original)
     }
 
     @MainActor

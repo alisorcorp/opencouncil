@@ -25,14 +25,15 @@ extension SessionViewModel {
     }
 
     var selectedCheck: CrossCheck? { checks.record(checkSelection) }
+    var claimChecks: [CrossCheck] { checks.records.filter { !$0.method.isDiscussion } }
 
     func checks(for index: Int) -> [CrossCheck] {
-        checks.records.filter { $0.source.index == index && $0.source.resolve(in: messages) != nil }
+        checks.records.filter { !$0.method.isDiscussion && $0.source.index == index && $0.source.resolve(in: messages) != nil }
     }
 
     func checkForReply(_ index: Int) -> CrossCheck? {
         checks.records.first { check in
-            [check.review.reply, check.revision?.reply].contains { ref in
+            !check.method.isDiscussion && [check.review.reply, check.revision?.reply].contains { ref in
                 ref?.index == index && ref?.resolve(in: messages) != nil
             }
         }
@@ -52,7 +53,7 @@ extension SessionViewModel {
     func toggleChecks() {
         if showsCheck { showsCheck = false; return }
         if checkDraft != nil || selectedCheck != nil { showsCheck = true; return }
-        if let last = checks.records.last(where: { $0.method != .reflection }) {
+        if let last = claimChecks.last(where: { $0.method != .reflection }) {
             inspect(last)
         } else if let i = messages.indices.last(where: { index in
             let post = messages[index]
@@ -123,26 +124,29 @@ extension SessionViewModel {
     }
 
     func requestCheck(_ check: CrossCheck) {
-        checkError = nil
+        if check.method.isDiscussion { discussionError = nil }
+        else { checkError = nil }
         do {
             guard config?.members[check.recipient] != nil else { throw CrossCheck.Issue.invalidMember }
             guard !isMuted(check.recipient) else { throw CrossCheck.Issue.muted }
             _ = try check.prompt(messages: messages, directReply: config?.members[check.recipient]?.backend == "dsh")
             if !isLive { startMembers(resume: wasLive) }
             guard let rt = runtime else {
-                checkError = capReached ? "Start the members, then send your check." : startError ?? CrossCheck.Issue.unavailable.localizedDescription
+                let reason = capReached ? "Start the members, then send your request." : startError ?? CrossCheck.Issue.unavailable.localizedDescription
+                if check.method.isDiscussion { discussionError = reason } else { checkError = reason }
                 return
             }
             try rt.request(check)
-            inspect(check)
+            if !check.method.isDiscussion { inspect(check) }
         } catch {
-            checkError = error.localizedDescription
+            if check.method.isDiscussion { discussionError = error.localizedDescription }
+            else { checkError = error.localizedDescription }
         }
     }
 
     func askAuthor(_ check: CrossCheck) {
         guard var current = checks.record(check.id), current.review.status == .answered,
-              current.method != .reflection, current.revision == nil else { return }
+              !current.method.isDiscussion, current.method != .reflection, current.revision == nil else { return }
         current.revision = CrossCheck.Turn()
         requestCheck(current)
     }

@@ -2,10 +2,29 @@ import SwiftUI
 import Textual
 import CouncilCore
 
+private extension EnvironmentValues {
+    @Entry var verdictHighlight: TranscriptSearch.Target?
+}
+
+extension VerdictContent {
+    func contains(_ hit: TranscriptSearch.Hit) -> Bool {
+        switch hit.target {
+        case .message: return false
+        case .question: return hit.matches(question)
+        case .moderator: return verdict.map(hit.matches) ?? false
+        case .answer(let round, let member):
+            guard rounds.indices.contains(round - 1),
+                  let answer = rounds[round - 1].first(where: { $0.member == member }) else { return false }
+            return hit.matches(answer.text)
+        }
+    }
+}
+
 /// A `council ask` run: the question, each round's answers, and the moderator's verdict — live while the
 /// members are being asked, and a record of what happened once they are not.
 struct VerdictView: View {
     let vm: SessionViewModel
+    @State private var highlighted: TranscriptSearch.Target?
 
     private var subtitle: String {
         guard let v = vm.verdict else { return vm.loadError ?? "Loading…" }
@@ -22,8 +41,23 @@ struct VerdictView: View {
             if let v = vm.verdict {
                 RunActionBar(vm: vm, state: v.state)
                 MemberCards(vm: vm)
-                ScrollView {
-                    VerdictBody(content: v, vm: vm)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VerdictBody(content: v, vm: vm)
+                            .environment(\.verdictHighlight, highlighted)
+                    }
+                    .onChange(of: vm.pendingSearch, initial: true) { _, hit in
+                        guard let hit else { return }
+                        vm.pendingSearch = nil
+                        guard v.contains(hit) else { return }
+                        highlighted = hit.target
+                        proxy.scrollTo(hit.target, anchor: .top)
+                    }
+                    .task(id: highlighted) {
+                        guard highlighted != nil else { return }
+                        do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+                        withAnimation(.easeOut(duration: 0.22)) { highlighted = nil }
+                    }
                 }
                 .background(Palette.canvas)
             } else if let e = vm.loadError {
@@ -47,9 +81,14 @@ struct RunActionBar: View {
     let vm: SessionViewModel
     let state: RunState
 
-    private var answered: String {
+    private var resumeMessage: String {
+        if case .answering(let round) = state.phase {
+            let missing = state.pending.count
+            let remaining = missing == 1 ? "the remaining member" : "the \(missing) remaining members"
+            return "Round \(round) stopped partway through. Resume to ask \(remaining)."
+        }
         let total = vm.verdict?.config.order.count ?? 0
-        return "\(state.answered.count) of \(total) answers are in"
+        return "\(state.answered.count) of \(total) members answered. Resume to send their latest answers to the moderator."
     }
 
     var body: some View {
@@ -64,13 +103,12 @@ struct RunActionBar: View {
                     Button("Ask the council") { vm.startVerdict() }.buttonStyle(.borderedProminent)
                 }
             case .answering, .awaitingModerator:
-                bar("This run stopped part way · \(answered). Resuming asks only for what is missing.",
-                    tint: Palette.amber) {
+                bar(resumeMessage, tint: Palette.amber) {
                     Button("Resume") { vm.startVerdict() }.buttonStyle(.borderedProminent)
                     Button("Discard") { vm.discardRun() }
                 }
             case .moderatorFailed(let reason):
-                bar("The moderator did not finish: \(reason). The answers are all here.", tint: Palette.amber) {
+                bar("The moderator did not finish (\(reason)). Retry uses the saved answers.", tint: Palette.amber) {
                     Button("Retry moderator") { vm.retryModerator() }.buttonStyle(.borderedProminent)
                     Button("Discard") { vm.discardRun() }
                 }
@@ -152,7 +190,7 @@ struct VerdictBody: View {
         if case .asking(let round)? = vm?.runPhase { asking = round }
         return (1...max(content.rounds.count, 1)).filter { round in
             round == asking || (content.rounds.indices.contains(round - 1)
-                                && content.rounds[round - 1].contains { $0.done != nil })
+                                && content.rounds[round - 1].contains { $0.done != nil || !$0.text.isEmpty })
         }
     }
 
@@ -184,22 +222,27 @@ struct VerdictBody: View {
 }
 
 private struct Card<Content: View>: View {
+    let target: TranscriptSearch.Target
+    @Environment(\.verdictHighlight) private var highlighted
     @ViewBuilder var content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 10) { content }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.hairline))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(highlighted == target ? Palette.accent : Palette.hairline))
+            .id(target)
     }
 }
 
 private struct QuestionCard: View {
     let question: String
     @State private var expanded = false
+    @Environment(\.verdictHighlight) private var highlighted
 
     var body: some View {
-        Card {
+        Card(target: .question) {
             HStack {
                 HStack(spacing: 6) { IconView(.question, size: 15); Text("Question") }
                     .font(Typography.captionSemibold).foregroundStyle(.secondary)
@@ -209,6 +252,9 @@ private struct QuestionCard: View {
                 }
             }
             VerdictMarkdown(text: expanded || question.count <= 600 ? question : String(question.prefix(600)) + "…")
+        }
+        .onChange(of: highlighted, initial: true) { _, target in
+            if target == .question { expanded = true }
         }
     }
 }
@@ -225,7 +271,7 @@ private struct RoundSection: View {
             Text(total > 1 ? (round == 1 ? "Round 1 · independent answers" : "Round \(round) · critique and revise") : "Independent answers")
                 .font(Typography.headline)
             ForEach(answers) { a in
-                Card {
+                Card(target: .answer(round: round, member: a.member)) {
                     HStack(spacing: 10) {
                         Avatar(label: a.label, color: Palette.member(order.firstIndex(of: a.member) ?? 0), size: 30,
                                image: AvatarCatalog.imageName(member: a.member))
@@ -282,7 +328,7 @@ private struct ModeratorCard: View {
     }
 
     var body: some View {
-        Card {
+        Card(target: .moderator) {
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8).fill(Palette.orange)

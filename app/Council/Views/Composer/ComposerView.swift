@@ -8,25 +8,25 @@ struct ComposerView: View {
     @Bindable var vm: SessionViewModel
     @State private var mention: ComposerTextView.MentionQuery?
     @State private var completion: String?
+    @State private var correction: ComposerTextView.Correction?
     @State private var isComposing = false
     @State private var highlighted = 0
     @State private var height: CGFloat = 21
     @State private var showingBudget = false
 
     /// Members whose name or label matches what has been typed after the `@`.
-    private var suggestions: [AgentInfo] {
+    private var suggestions: [MentionChoice] {
         guard let mention else { return [] }
-        guard !mention.prefix.isEmpty else { return vm.agents }
-        return vm.agents.filter {
-            $0.name.hasPrefix(mention.prefix) || $0.label.lowercased().hasPrefix(mention.prefix)
-        }
+        return MentionChoice.matches(mention.prefix, in: vm.agents)
     }
 
     var body: some View {
-        let canSend = !isComposing && vm.draft.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        let route = vm.routing(for: vm.draft)
+        let canSend = !isComposing && !vm.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && route.unknown.isEmpty && route.problem(independently: vm.askIndependently) == nil
         let matches = suggestions
         VStack(alignment: .leading, spacing: 0) {
-            if !matches.isEmpty { MentionList(agents: matches, highlighted: highlighted, pick: complete) }
+            if !matches.isEmpty { MentionList(choices: matches, highlighted: highlighted, pick: complete) }
             VStack(spacing: 5) {
                 if let quote = vm.quotedPassage {
                     HStack(spacing: 6) {
@@ -47,8 +47,8 @@ struct ComposerView: View {
                 HStack(alignment: .bottom, spacing: 9) {
                     audience
                     ComposerTextView(text: $vm.draft, mention: $mention, completion: $completion,
-                                     isComposing: $isComposing, focusRequest: vm.composerFocus,
-                                     onHeight: { height = $0 }, onSubmit: send, onNavigationKey: navigate)
+                                     correction: $correction, isComposing: $isComposing, focusRequest: vm.composerFocus,
+                                     onHeight: { height = $0 }, onSubmit: { send() }, onNavigationKey: navigate)
                         .frame(height: height)
                         .overlay(alignment: .topLeading) {
                             if vm.draft.isEmpty && !isComposing {
@@ -60,7 +60,7 @@ struct ComposerView: View {
                         .padding(.vertical, 5.5)
                         .layoutPriority(1)
                     ComposerTools(vm: vm, showingBudget: $showingBudget, onWrapUp: wrapUp)
-                    Button(action: send) {
+                    Button { send() } label: {
                         Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
                     }
                     .buttonStyle(MintButtonStyle(iconOnly: true))
@@ -68,6 +68,9 @@ struct ComposerView: View {
                     .accessibilityLabel("Send message")
                     .help(vm.isLive ? "Send (↩) · Shift ↩ for a new line" : "Send and start the members (↩)")
                 }
+                ComposerAudience(vm: vm, route: route, picking: !matches.isEmpty,
+                                 correct: { correction = $0 }, confirm: { send(confirming: route) })
+                    .disabled(isComposing)
             }
             .padding(.horizontal, 10).padding(.vertical, 9)
             .councilEdge(radius: 14)
@@ -99,21 +102,26 @@ struct ComposerView: View {
     /// Add a recipient without disturbing the current text or a quoted passage.
     private func address(_ name: String) {
         let recipient = "@" + name
-        if !vm.draft.split(whereSeparator: \.isWhitespace).contains(where: { $0.lowercased() == recipient }) {
+        let parsed = Mentions(in: vm.draft, members: vm.baseAgents.map(\.name))
+        if !parsed.tokens.contains(where: { $0.target == name || $0.target == "everyone" || $0.target == "all" }) {
             vm.draft = recipient + " " + vm.draft
         }
         mention = nil
         vm.composerFocus &+= 1
     }
 
-    private func send() {
+    private func send(confirming preview: ComposerRouting? = nil) {
         guard !isComposing else { return }
+        if let preview, preview.text != vm.draft { return }
         let message = vm.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return }
         switch ChatCommand.parse(message) {
         case .budget(let n): vm.setBudget(fromCommand: n)
         case nil:
-            guard vm.send(message, quoting: vm.quotedPassage) else { return }
+            let route = vm.routing(for: message)
+            guard route.problem(independently: vm.askIndependently) == nil,
+                  route.unknown.isEmpty || preview?.recipients == route.recipients,
+                  vm.send(message, quoting: vm.quotedPassage, confirmedRecipients: preview?.recipients) else { return }
             vm.quotedPassage = nil
             vm.chatTab = .conversation
         }
@@ -128,7 +136,14 @@ struct ComposerView: View {
     }
 
     /// The text view owns the edit so it stays undoable and the caret lands after the name.
-    private func complete(_ agent: AgentInfo) { completion = agent.name }
+    private func complete(_ choice: MentionChoice) {
+        if let mention, let range = Range(mention.range, in: vm.draft),
+           vm.draft[range].dropFirst().lowercased() == choice.handle.lowercased() {
+            completion = String(vm.draft[range].dropFirst())
+        } else {
+            completion = choice.handle
+        }
+    }
 
     /// Keys the mention list claims while it is open.
     private func navigate(_ key: ComposerTextView.NavigationKey) -> Bool {
@@ -201,19 +216,42 @@ struct BudgetPopover: View {
     }
 }
 
+struct MentionChoice: Identifiable {
+    let agent: AgentInfo
+    let handle: String
+    var id: String { agent.id }
+
+    static func matches(_ prefix: String, in agents: [AgentInfo]) -> [Self] {
+        guard !["all", "everyone", Message.userSender].contains(prefix) else { return [] }
+        let alias = Mentions.resolve("dsh", members: agents.map(\.name))
+        let choices = agents.compactMap { agent -> Self? in
+            if agent.name == alias, prefix == "ds" || prefix == "dsh" {
+                return Self(agent: agent, handle: "dsh")
+            }
+            guard prefix.isEmpty || agent.name.lowercased().hasPrefix(prefix)
+                    || agent.label.lowercased().hasPrefix(prefix) else { return nil }
+            return Self(agent: agent, handle: agent.name)
+        }
+        // Return on an exact handle must never replace it with a different
+        // member whose longer name or display label happens to start the same way.
+        return choices.sorted { $0.handle.lowercased() == prefix && $1.handle.lowercased() != prefix }
+    }
+}
+
 /// The `@name` picker above the composer.
 struct MentionList: View {
-    let agents: [AgentInfo]
+    let choices: [MentionChoice]
     let highlighted: Int
-    let pick: (AgentInfo) -> Void
+    let pick: (MentionChoice) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(agents.enumerated()), id: \.element.id) { i, agent in
-                Button { pick(agent) } label: {
+            ForEach(Array(choices.enumerated()), id: \.element.id) { i, choice in
+                let agent = choice.agent
+                Button { pick(choice) } label: {
                     HStack(spacing: 8) {
                         Avatar(label: agent.label, color: Palette.member(agent.colorIndex), size: 20, image: agent.avatar)
-                        Text(agent.name).font(Typography.calloutMedium)
+                        Text("@" + choice.handle).font(Typography.calloutMedium)
                         Text(agent.label).font(Typography.caption).foregroundStyle(.secondary).lineLimit(1)
                         Spacer(minLength: 4)
                         Text(agent.status.label).font(Typography.caption2).foregroundStyle(Palette.faintText)

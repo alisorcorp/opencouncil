@@ -66,6 +66,7 @@ public struct BranchPoint: Identifiable, Sendable {
         let copied = Array(prefix)
         try Transcript.write(config: config, messages: copied, to: staging)
         try SessionAppState.update(in: staging) {
+            $0.leanClaude = state.leanClaude
             $0.lastSeenId = copied.lazy.map(\.id).max()
             $0.bookmarks = state.bookmarks.filter { $0.matches(copied) }
             $0.greetings = state.greetings.filter { $0.resolve(in: copied) != nil }

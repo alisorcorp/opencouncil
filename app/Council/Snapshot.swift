@@ -58,6 +58,11 @@ enum SnapshotCommand {
         case "cross-check": vm.toggleChecks()
         case "changes": vm.chatTab = .changed
         case "comparison": vm.toggleChecks(); vm.chatTab = .changed
+        case "summary", "challenge":
+            let method: CrossCheck.Method = view == "summary" ? .summary : .challenge
+            if let report = vm.checks.records.last(where: { $0.method == method && $0.review.status == .answered }) {
+                vm.expandedReports.insert(report.id)
+            }
         case "review-changes":
             if let i = vm.messages.lastIndex(where: { $0.sender == vm.config?.writer }) { vm.reviewChanges(from: i) }
         default: break

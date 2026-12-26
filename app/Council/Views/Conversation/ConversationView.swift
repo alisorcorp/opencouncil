@@ -120,7 +120,7 @@ private struct ChatHeader: View {
                         Image(systemName: "sidebar.right")
                             .foregroundStyle(vm.showsCheck ? Palette.accent : Palette.secondaryText)
                         Text("Cross-check").font(Typography.font(13, .semibold))
-                        if !vm.checks.pending.isEmpty { ProgressView().controlSize(.mini) }
+                        if vm.checks.pending.contains(where: { !$0.method.isDiscussion }) { ProgressView().controlSize(.mini) }
                     }
                     .padding(.horizontal, 11).frame(height: 34).councilEdge(radius: 9)
                     .contentShape(Rectangle())
@@ -153,6 +153,7 @@ private struct ChatHeader: View {
                     .help("Ask the reviewers to check the latest file changes")
                     .accessibilityLabel("Review file changes")
                 }
+                UsageButton(vm: vm)
                 Button { vm.showDecisions() } label: { Image(systemName: "books.vertical") }
                     .buttonStyle(QuietButtonStyle()).help("Project decisions (⇧⌘D)")
                     .keyboardShortcut("d", modifiers: [.shift, .command])
@@ -166,7 +167,10 @@ private struct ChatHeader: View {
 
     private var latestWriterMessage: Int? {
         guard let name = vm.config?.writer else { return nil }
-        return vm.messages.indices.last { vm.messages[$0].isContent && vm.messages[$0].sender == name && !vm.isGreeting($0) }
+        return vm.messages.indices.last {
+            vm.messages[$0].isContent && vm.messages[$0].sender == name && !vm.isGreeting($0)
+                && vm.discussionReview(at: $0) == nil
+        }
     }
 
     @ViewBuilder
@@ -204,7 +208,18 @@ private struct ChatHeader: View {
                     Label("Review file changes…", systemImage: "doc.text.magnifyingglass")
                 }
             }
+            Toggle("Show greetings and quiet turns", isOn: Binding(
+                get: { vm.showConnectionMessages }, set: { vm.showConnectionMessages = $0 }
+            ))
             Divider()
+            if vm.config?.canChooseLeanClaude == true {
+                Toggle("Lean Claude launch (skip personal MCP servers)", isOn: Binding(
+                    get: { vm.leanClaude }, set: { vm.leanClaude = $0 }
+                ))
+                .disabled(vm.isLive)
+                .help(vm.isLive ? "Stop members to change how Claude launches."
+                      : "Skip MCP servers from personal and project settings for this chat.")
+            }
             if !vm.isLive && vm.wasLive {
                 Button("Start fresh") { vm.startMembers() }
             }

@@ -123,6 +123,19 @@ final class WriterReviewTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("source"), encoding: .utf8), "updated\n")
     }
 
+    func testClaudeReviewerAlwaysHasTheSameStrictReadOnlyLaunch() throws {
+        var ctx = context
+        ctx.resumeSessionId = "previous"
+        let reviewer = MemberLaunchSpec(name: "review", backend: .claude,
+                                        chatArgs: ["--mcp-config", "extra.json", "--dangerously-skip-permissions"])
+        let original = try LaunchPlanner.plan(member: reviewer, context: ctx)
+        XCTAssertEqual(original.arguments.filter { $0 == "--strict-mcp-config" }.count, 1)
+        XCTAssertFalse(original.arguments.contains("extra.json"))
+        XCTAssertEqual(original.executable.path, "/usr/bin/sandbox-exec")
+        ctx.leanClaude = true
+        XCTAssertEqual(try LaunchPlanner.plan(member: reviewer, context: ctx), original)
+    }
+
     func testSandboxProtectsLiveProjectAndLeavesOnlyTheBusWritableInTheChat() throws {
         for backend in [CouncilConfig.Backend.claude, .pi, .kimi, .dsh, .codex] {
             var ctx = context

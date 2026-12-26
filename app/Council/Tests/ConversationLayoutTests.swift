@@ -153,7 +153,8 @@ final class ConversationLayoutTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let ts = "2026-09-10T11:36:12"
-        let config = ChatConfig(created: ts, cwd: dir.path, title: "Scroll test", members: [:], order: [])
+        let config = ChatConfig(created: ts, cwd: dir.path, title: "Scroll test",
+                                members: ["codex": .init(backend: "codex")], order: ["codex"])
         try JSONEncoder().encode(config).write(to: dir.appendingPathComponent("config.json"))
         let bus = Bus(directory: dir)
         for i in 0..<60 { try bus.appendRaw(msg(Int64(i), ts, "system", kind: Message.kindNote)) }

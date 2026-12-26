@@ -35,7 +35,8 @@ public struct Discussion: Equatable, Sendable {
             for ref in [check.review.reply, check.revision?.reply].compactMap({ $0 }) {
                 if range.contains(ref.index), ref.resolve(in: messages) != nil { excluded.insert(ref.index) }
             }
-            guard range.contains(check.source.index), check.source.resolve(in: messages) != nil else { continue }
+            guard !check.method.isDiscussion, range.contains(check.source.index),
+                  check.source.resolve(in: messages) != nil else { continue }
             let author = check.source.sender
             if check.method != .reflection { reviews[author] = check }
             if let position = check.position, position.sender == author,

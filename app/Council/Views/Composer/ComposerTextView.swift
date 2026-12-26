@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CouncilCore
 
 /// The composer's text field. `TextEditor` cannot tell Return from Shift-Return or report the caret, both of
 /// which the composer needs, so this wraps an `NSTextView` directly: Return sends, Shift-Return starts a new
@@ -10,6 +11,7 @@ struct ComposerTextView: NSViewRepresentable {
     @Binding var mention: MentionQuery?
     /// Set to a member name to replace the `@word` at the caret with it; cleared once applied.
     @Binding var completion: String?
+    var correction: Binding<Correction?> = .constant(nil)
     var isComposing: Binding<Bool> = .constant(false)
     var focusRequest = 0
     var minHeight: CGFloat = 21
@@ -22,40 +24,43 @@ struct ComposerTextView: NSViewRepresentable {
 
     enum NavigationKey { case up, down, tab, escape, accept }
 
+    struct Correction: Equatable {
+        let original: String
+        let range: NSRange
+        let replacement: String
+    }
+
     struct MentionQuery: Equatable {
         /// What has been typed after the `@`, lowercased.
         let prefix: String
         /// Range of the whole `@word` in the text, for replacement.
         let range: NSRange
 
-        // Match CouncilCore.Mentions. A slash or punctuation before @ would offer a
-        // recipient the router ignores, and '-' and '_' can be part of the name.
-        private static let boundary = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-").inverted
+        private static let word = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 
         @MainActor
         static func atCaret(in view: NSTextView) -> Self? {
             let selection = view.selectedRange()
             let caret = selection.location
             guard !view.hasMarkedText(), selection.length == 0, view.selectedRanges.count == 1,
-                  let text = view.textStorage?.mutableString, caret > 0, caret <= text.length else { return nil }
-            let at = text.rangeOfCharacter(from: boundary, options: .backwards,
-                                           range: NSRange(location: 0, length: caret)).location
-            guard at != NSNotFound, text.character(at: at) == 0x40 else { return nil }
-            if at > 0 {
-                guard let previous = UnicodeScalar(text.character(at: at - 1)),
-                      CharacterSet.whitespacesAndNewlines.contains(previous) else { return nil }
-            }
-            // Filter on the prefix, but replace the full token when editing in its middle.
-            let prefix = text.substring(with: NSRange(location: at + 1, length: caret - at - 1))
-            let end = text.rangeOfCharacter(from: boundary, options: [],
-                                            range: NSRange(location: caret, length: text.length - caret)).location
-            return Self(prefix: prefix.lowercased(),
-                        range: NSRange(location: at, length: (end == NSNotFound ? text.length : end) - at))
+                  caret > 0, let text = view.textStorage?.mutableString, caret <= text.length else { return nil }
+            // Most caret moves are outside a handle. Consult the markup scanner only
+            // when there's a possible @word ending at or containing this position.
+            let boundary = text.rangeOfCharacter(from: Self.word.inverted, options: .backwards,
+                                                 range: NSRange(location: 0, length: caret)).location
+            guard boundary != NSNotFound, text.character(at: boundary) == 0x40 else { return nil }
+            let draft = view.string
+            guard let range = Mentions.ranges(in: draft).first(where: {
+                $0.lowerBound.utf16Offset(in: draft) == boundary
+            }) else { return nil }
+            let prefix = text.substring(with: NSRange(location: boundary + 1, length: caret - boundary - 1))
+            return Self(prefix: prefix.lowercased(), range: NSRange(range, in: draft))
         }
     }
 
     func makeNSView(context: Context) -> NSScrollView {
         let textView = ComposerNSTextView()
+        textView.wantsInitialFocus = true
         textView.delegate = context.coordinator
         textView.onCommandReturn = { [weak coordinator = context.coordinator] in coordinator?.parent.onSubmit() }
         textView.setAccessibilityLabel("Message the council")
@@ -81,7 +86,6 @@ struct ComposerTextView: NSViewRepresentable {
         scroll.hasVerticalScroller = false
         scroll.autohidesScrollers = true
         context.coordinator.textView = textView
-        DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
         return scroll
     }
 
@@ -102,6 +106,7 @@ struct ComposerTextView: NSViewRepresentable {
         // the height, the cleared request — and this runs *inside* a view update, where writing state is
         // undefined behaviour. AppKit knows the answers now; SwiftUI hears them once this update has finished.
         if let name = completion { context.coordinator.completeAfterUpdate(with: name) }
+        if let edit = correction.wrappedValue { context.coordinator.correctAfterUpdate(edit) }
         context.coordinator.measureAfterUpdate()
     }
 
@@ -208,6 +213,26 @@ struct ComposerTextView: NSViewRepresentable {
             }
         }
 
+        /// An explicit typo fix may be far behind the caret. Reject a stale
+        /// range if typing continued, and keep the change in this draft's undo stack.
+        func correctAfterUpdate(_ edit: Correction) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, parent.correction.wrappedValue == edit else { return }
+                parent.correction.wrappedValue = nil
+                guard let textView, !textView.hasMarkedText(),
+                      textView.string.utf16.elementsEqual(edit.original.utf16),
+                      let selection = textView.selectedRanges.first?.rangeValue else { return }
+                textView.breakUndoCoalescing()
+                textView.insertText(edit.replacement, replacementRange: edit.range)
+                if selection.location >= NSMaxRange(edit.range) {
+                    let adjustment = edit.replacement.utf16.count - edit.range.length
+                    textView.setSelectedRange(NSRange(location: selection.location + adjustment, length: selection.length))
+                }
+                setMention(nil)
+                focus()
+            }
+        }
+
         /// Keep existing punctuation or spacing after a mention, even when editing mid-draft.
         func complete(with name: String) {
             guard let textView, let mention = parent.mention,
@@ -258,6 +283,21 @@ struct ComposerTextView: NSViewRepresentable {
 /// documented shortcut work from anywhere in the field.
 final class ComposerNSTextView: NSTextView {
     var onCommandReturn: (() -> Void)?
+    var wantsInitialFocus = false
+
+    // During a split-view transition makeNSView can run an entire main-loop
+    // turn before the editor reaches a window. Focus it once it is attached.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard wantsInitialFocus, let window else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.window === window, self.wantsInitialFocus else { return }
+            self.wantsInitialFocus = false
+            // An explicit ⌘F while the chat is opening takes precedence.
+            guard (window.firstResponder as? NSTextView)?.isFieldEditor != true else { return }
+            window.makeFirstResponder(self)
+        }
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self, !hasMarkedText(),

@@ -19,11 +19,18 @@ Open Council is a macOS app. The [terminal client](CLI.md) runs its own roster i
 **This is a beta, and you build it yourself.** There's no signed download yet. Read
 [Known limitations](#known-limitations) before you start.
 
-## What’s new in v2.0
+## What’s new in v2.1
 
 - New Mac chats use **Claude Opus 5.6** and **GPT-6.3 Astra** for Claude and Codex.
 - **DeepSeek Harness** joins the council through OpenRouter and can search the web.
-- Find a chat by title, jump to a question on the **timeline** and **bookmark** a reply.
+- **Ask independently** gives each member the same question without including the others’ answers.
+  Choose **Discuss** when you want them to compare notes.
+- **Where did we land?** asks one member for a recommendation, points of agreement and disagreement,
+  changes of mind and open questions. Follow the links back to the conversation or save a decision.
+- **Challenge the consensus** asks one member for the [strongest case against the recommendation](.github/assets/challenge.png)
+  and what evidence would settle it.
+- Preview who will reply as you type and fix mistyped names before sending. Use `@dsh` for DeepSeek Harness.
+- Search chat titles and **message text**, jump to a question on the **timeline** and **bookmark** a reply.
 - **Quote** a passage in your next message or ask another member to **cross-check** it against project
   files, web sources or their own reasoning.
 - **What changed** lets you [compare the original and revised answers](.github/assets/what-changed.png)
@@ -33,6 +40,9 @@ Open Council is a macOS app. The [terminal client](CLI.md) runs its own roster i
   for the same folder.
 - Choose **one writer and two reviewers** so one member edits project files and the other two review
   the changes independently.
+- Choose a **lean Claude launch** per chat. View token counts and any costs reported by each member.
+- Connection greetings collapse into one line and members can quietly sit out a turn.
+- Fixed blank chats on reopen and missing earlier answers in multi-round verdicts, plus other bug fixes.
 
 ## What you need
 
@@ -97,7 +107,7 @@ read an old Kimi chat without Kimi installed. To ask Kimi for another reply, kee
 
 ## DeepSeek Harness
 
-Choose **DeepSeek Harness** in the member list and address it with `@deepseek`. Council starts
+Choose **DeepSeek Harness** in the member list and address it with `@deepseek` or `@dsh`. Council starts
 `dsh --profile acp` with a bundled profile patch and checks that the harness selected
 `openrouter` and `~deepseek/deepseek-flash-latest` before sending a prompt. Leave your normal
 desktop, web and headless profiles as they are. Store `OPENROUTER_API_KEY` in DSH’s credential
@@ -130,11 +140,21 @@ members. They reconnect when you send a message or request a check.
 
 ## Working with a chat on Mac
 
-- **Direct replies.** Use `@codex` to address Codex. Members follow the same rule. If a member
-  starts a line with “DeepSeek, can you check this?”, Council adds the missing `@deepseek` tag
-  before routing the reply. Your own messages stay as written.
-- **Find a chat.** Press ⌘F to search chat and verdict titles, even with the sidebar hidden.
-  Return opens the first match. Escape clears the search.
+- **Direct replies.** Type `@codex` to ask Codex first. The composer shows who will receive the
+  question, flags muted members and offers corrections for typos like `@codxe`. The transcript
+  stays shared. When a member starts a line with “DeepSeek, can you check this?”, Council adds
+  the missing `@deepseek` tag. Your own words stay as written unless you choose a correction.
+- **Independent answers.** Select **Ask independently** for one message to at least two members.
+  Council freezes the recent conversation before the first answer arrives and holds peer replies.
+  Choose **Discuss** to compare answers or send a new question to move on. Members still have
+  access to the same project files and keep their own session history.
+- **Summaries and challenges.** Once replies settle, choose **Where did we land?** or **Challenge
+  the consensus** below the conversation, then pick a member. Each request asks for one reply.
+  If members are stopped, they’ll start first. Click **Show details** to follow citations back
+  to the messages. **Save decision** opens the summary as an editable draft.
+- **Search.** Press ⌘F to find chat and verdict titles, questions, replies and moderator verdicts,
+  even with the sidebar hidden. Use ↑ and ↓ to select a result and Return to jump to it.
+  Escape clears the search.
 - **Timeline and bookmarks.** Hover over a tick on the left of the conversation. Long ticks are questions,
   short ones are answers. Click to jump or use the bookmark icon to save a spot in the sidebar. When
   the timeline has focus, use ↑ and ↓ to browse, B to bookmark, and Return to jump.
@@ -154,6 +174,13 @@ members. They reconnect when you send a message or request a check.
   **Who can edit files**. A gold pencil marks the writer. After the writer posts, use **Review file
   changes** to ask the reviewers to inspect the project independently. The file restrictions apply to
   reviewers launched by Council.app. Launching tools separately in a terminal uses their own settings.
+- **Lean Claude launch.** Turn this on in **New chat** or in the chat menu while members are stopped.
+  Claude skips MCP servers from personal and project settings. Built-in tools, Council hooks and
+  servers passed with `--mcp-config` stay available. Claude reviewers already launch this way.
+- **Usage.** Click the bar chart above the chat for token counts and any costs members report.
+  Totals include setup and cached input. Earlier turns without reports are excluded.
+- **Greetings.** Click the connection line to see the original messages. The chat menu also has
+  **Show greetings and quiet turns**.
 
 ## What members are allowed to do
 
@@ -185,7 +212,7 @@ override that's supposed to pre-approve this, and it doesn't work: tested agains
 appears anyway. Answering it once per folder is enough, since Codex remembers.
 
 **Occasional pauses.** Earlier versions sometimes froze for several seconds as replies arrived.
-Stack samples pointed to SwiftUI laying out message text. The v2.0 replay tests haven’t reproduced
+Stack samples pointed to SwiftUI laying out message text. The v2.1 replay tests haven’t reproduced
 that freeze during replies. Resizing the window while jumping through a long chat can still cause a pause.
 
 If the main thread takes more than 1.5 seconds to answer a check, Council tries to save a stack sample

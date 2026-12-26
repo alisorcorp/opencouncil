@@ -100,6 +100,8 @@ public struct LaunchContext: Sendable {
     public var tools: ToolLocations
     /// Claude Code: the merged settings file with the app's hooks (see `HookConfig.writeClaudeSettings`).
     public var claudeSettingsFile: URL?
+    /// Skip automatic MCP configuration while keeping the usual Claude settings and hooks.
+    public var leanClaude = false
     /// pi: the bundled extension that reports events.
     public var piExtension: URL?
     /// kimi: the member's own `KIMI_CODE_HOME` (see `HookConfig.writeKimiHome`). kimi reads hooks only from
@@ -168,6 +170,12 @@ public enum LaunchError: Error, LocalizedError, Equatable {
 /// session, trust and terminal flags the app needs. Pure and fully unit-tested.
 public enum LaunchPlanner {
     public static let hookTimeoutSeconds = 10
+    static let strictMCP = "--strict-mcp-config"
+
+    /// Reviewers and members explicitly configured as strict already skip personal MCP servers.
+    public static func canChooseLeanClaude(for name: String, backend: String?, chatArgs: [String]?, writer: String?) -> Bool {
+        backend == "claude" && (writer == nil || writer == name) && chatArgs?.contains(strictMCP) != true
+    }
 
     /// The council's efforts are low/medium/high/xhigh/default; kimi's k3 takes low/high/max. `medium` and
     /// `default` set nothing, which leaves kimi on the default effort for whichever model is configured.
@@ -207,6 +215,8 @@ public enum LaunchPlanner {
         case .claude:
             env["CLAUDE_CODE_FORCE_SYNC_OUTPUT"] = "1"
             args = chatArgs
+            // Claude still loads built-in servers and any explicit --mcp-config in chat_args.
+            if context.leanClaude && !args.contains(strictMCP) { args.append(strictMCP) }
             // Nothing else carries the model: the settings file is a copy of the user's own, `model` key and
             // all, so without this a model named in council.toml changed the member's label and nothing else.
             if !member.model.isEmpty { args += ["--model", member.model] }

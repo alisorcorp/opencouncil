@@ -54,7 +54,7 @@ public struct SessionStore: Sendable {
     }
 
     /// Include replacement and in-place changes even if a sync preserves file size and modification time.
-    fileprivate struct LogStamp: Equatable, Sendable {
+    struct LogStamp: Equatable, Sendable {
         let device: dev_t
         let inode: ino_t
         let size: off_t

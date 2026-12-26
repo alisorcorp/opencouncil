@@ -30,6 +30,8 @@ public struct SessionAppState: Codable, Sendable, Equatable {
     public var lastSeenId: Int64?
     /// True while the app has members running for this session.
     public var live: Bool
+    /// Opt-in for this chat only. The CLI's shared chat_args stay intact.
+    public var leanClaude = false
     /// Members the user muted: they stay in the chat but are not prompted.
     public var muted: [String]
     /// Replies allowed per member per user message, when the user changed it from the chat's `config.json` value.
@@ -42,6 +44,8 @@ public struct SessionAppState: Codable, Sendable, Equatable {
     /// A connection greeting can arrive after a real question. Identify it by the
     /// briefing delivery instead of guessing from the words the member used.
     public var greetings: Set<ChatAnchor> = []
+    /// Only the latest question can still be opened for discussion.
+    public var independentRound: IndependentRound?
 
     public static let fileName = "app.json"
 
@@ -64,12 +68,14 @@ public struct SessionAppState: Codable, Sendable, Equatable {
         cwdOverride = try c.decodeIfPresent(String.self, forKey: .cwdOverride)
         lastSeenId = try c.decodeIfPresent(Int64.self, forKey: .lastSeenId)
         live = try c.decodeIfPresent(Bool.self, forKey: .live) ?? false
+        leanClaude = try c.decodeIfPresent(Bool.self, forKey: .leanClaude) ?? false
         muted = try c.decodeIfPresent([String].self, forKey: .muted) ?? []
         budget = try c.decodeIfPresent(Int.self, forKey: .budget)
         draft = try c.decodeIfPresent(String.self, forKey: .draft)
         quotedPassage = try c.decodeIfPresent(String.self, forKey: .quotedPassage)
         bookmarks = try c.decodeIfPresent(Set<MessageBookmark>.self, forKey: .bookmarks) ?? []
         greetings = try c.decodeIfPresent(Set<ChatAnchor>.self, forKey: .greetings) ?? []
+        independentRound = try? c.decode(IndependentRound.self, forKey: .independentRound)
     }
 
     public static func load(from directory: URL) -> SessionAppState {

@@ -19,7 +19,7 @@ public struct VerdictOrchestrator: Sendable {
         public var text: String
         public var done: RunDone
         public init(text: String, done: RunDone) { self.text = text; self.done = done }
-        public var isOK: Bool { done.isOK && !text.isEmpty }
+        public var isOK: Bool { done.isOK && text.contains { !$0.isWhitespace } }
     }
 
     public enum Phase: Sendable, Equatable {
@@ -52,8 +52,8 @@ public struct VerdictOrchestrator: Sendable {
     public static let tooFewAnswers = "fewer than two members answered; there is nothing to synthesize"
 
     public let question: String
-    public let order: [String]
-    public let rounds: Int
+    public var order: [String] { history.order }
+    public var rounds: Int { history.rounds }
     public let length: String
     public let moderator: String
     /// The name each member is shown under in prompts: its alias in an anonymous run.
@@ -63,41 +63,37 @@ public struct VerdictOrchestrator: Sendable {
     public private(set) var phase: Phase = .idle
     /// Members this round is still waiting on.
     public private(set) var outstanding: Set<String> = []
-    private var answers: [Int: [String: Answer]] = [:]
+    private var history: VerdictHistory
+    private let anonymous: Bool
     private var askedAt: [String: Date] = [:]
     private var moderatorAskedAt: Date?
 
     public init(question: String, order: [String], rounds: Int, length: String, moderator: String,
                 displays: [String: String] = [:], answers: [Int: [String: Answer]] = [:],
-                timings: Timings = Timings()) {
+                timings: Timings = Timings(), anonymous: Bool = false) {
         self.question = question
-        self.order = order
-        self.rounds = max(rounds, 1)
         self.length = length
         self.moderator = moderator
         self.displays = displays
-        self.answers = answers
+        self.history = VerdictHistory(order: order, rounds: rounds, records: answers)
         self.timings = timings
+        self.anonymous = anonymous
     }
 
     /// Convenience: seed from a run directory that already holds some answers (a resume).
     public init(run: VerdictRun, timings: Timings = Timings()) {
-        var seeded: [Int: [String: Answer]] = [:]
-        for round in 1...max(run.rounds, 1) {
-            for member in run.order {
-                guard let done = run.done(member, round: round) else { continue }
-                seeded[round, default: [:]][member] = Answer(text: run.answer(member, round: round), done: done)
-            }
-        }
+        let history = VerdictHistory(run: run)
         var displays: [String: String] = [:]
-        for member in run.order { displays[member] = run.display(member) }
-        self.init(question: run.question, order: run.order, rounds: run.rounds, length: run.length,
-                  moderator: run.moderatorName, displays: displays, answers: seeded, timings: timings)
+        for member in history.order { displays[member] = run.display(member) }
+        self.init(question: run.question, order: history.order, rounds: history.rounds, length: run.length,
+                  moderator: run.moderatorName, displays: displays, answers: history.records, timings: timings,
+                  anonymous: run.anonymous)
         // A run that already ended does not begin again. Without this a completed directory would be read as
         // "every answer is in", and the moderator would be asked to synthesize a verdict it already wrote.
-        switch RunState.read(run).phase {
+        let state = RunState.read(history, verdict: run.verdict)
+        switch state.phase {
         case .complete:
-            phase = .complete(score: run.verdict.flatMap(ConsensusScore.parse))
+            phase = .complete(score: state.score)
         case .moderatorFailed(let reason):
             phase = .abandoned(reason)
         case .tooFewAnswers:
@@ -109,10 +105,10 @@ public struct VerdictOrchestrator: Sendable {
 
     // MARK: queries
 
-    public func answer(_ member: String, round: Int) -> Answer? { answers[round]?[member] }
+    public func answer(_ member: String, round: Int) -> Answer? { history.records[round]?[member] }
 
-    /// Members with a usable answer in the final round: what the moderator gets, and what it needs two of.
-    public var answeredMembers: [String] { okMembers(in: rounds) }
+    /// Distinct members whose latest successful answers can be synthesized.
+    public var answeredMembers: [String] { history.contributors }
 
     public var isFinished: Bool {
         switch phase {
@@ -130,7 +126,7 @@ public struct VerdictOrchestrator: Sendable {
     /// Who is asked in `round`: everyone in round 1, and after that only members that answered the round
     /// before — a member that produced nothing has nothing to critique with, so it is left out and said so.
     public func participants(in round: Int) -> [String] {
-        round <= 1 ? order : okMembers(in: round - 1)
+        history.participants(in: round)
     }
 
     // MARK: the machine
@@ -139,11 +135,7 @@ public struct VerdictOrchestrator: Sendable {
     /// moderator. Safe to call on a fresh run and on a resumed one.
     public mutating func begin(now: Date) -> [Effect] {
         guard case .idle = phase else { return [] }
-        for round in 1...rounds {
-            let due = participants(in: round).filter { answers[round]?[$0] == nil }
-            guard due.isEmpty else { return startRound(round, asking: due, now: now) }
-        }
-        return closeRound(rounds, now: now)
+        return advance(now: now)
     }
 
     /// The prompt actually reached the member's terminal. A member is asked as soon as the round opens, but a
@@ -263,7 +255,8 @@ public struct VerdictOrchestrator: Sendable {
         outstanding = Set(due)
         var effects: [Effect] = []
         if round > 1 {
-            for member in order where !participants(in: round).contains(member) {
+            let participants = Set(participants(in: round))
+            for member in order where !participants.contains(member) {
                 effects.append(.note("\(display(member)) is left out of round \(round): it did not answer round \(round - 1)"))
                 effects.append(.release(member: member))
             }
@@ -278,29 +271,25 @@ public struct VerdictOrchestrator: Sendable {
     /// Records one member's round and, when it was the last the round was waiting for, moves the run on.
     private mutating func finish(_ member: String, round: Int, answer: String, done: RunDone,
                                  now: Date) -> [Effect] {
-        answers[round, default: [:]][member] = Answer(text: answer, done: done)
+        history.records[round, default: [:]][member] = Answer(text: answer, done: done)
         outstanding.remove(member)
         askedAt[member] = nil
         var effects: [Effect] = [.record(member: member, round: round, answer: answer, done: done)]
         guard outstanding.isEmpty else { return effects }
-        effects += closeRound(round, now: now)
+        effects += advance(now: now)
         return effects
     }
 
-    /// A round is complete: either the next one starts, or the moderator does.
-    private mutating func closeRound(_ round: Int, now: Date) -> [Effect] {
-        if round < rounds {
-            let next = participants(in: round + 1)
-            if next.count >= RunState.minimumAnswers {
-                return startRound(round + 1, asking: next, now: now)
-            }
-            // One member left cannot critique anybody: go straight to the verdict with what there is.
-            var effects: [Effect] = [.note("not enough answers for round \(round + 1); going to the verdict")]
-            effects += releaseEveryone()
-            effects += moderateOrAbandon(now: now)
-            return effects
+    /// Starting, resuming, and closing a round all look for the same next piece of work.
+    private mutating func advance(now: Date) -> [Effect] {
+        if let (round, due) = history.pendingRound {
+            return startRound(round, asking: due, now: now)
         }
-        var effects = releaseEveryone()
+        var effects: [Effect] = []
+        if case .asking(let round) = phase, round < rounds {
+            effects.append(.note("not enough answers for round \(round + 1); stopping critiques"))
+        }
+        effects += releaseFinishedMembers()
         effects += moderateOrAbandon(now: now)
         return effects
     }
@@ -320,9 +309,14 @@ public struct VerdictOrchestrator: Sendable {
         return [.moderate(member: moderator, text: moderatorPrompt())]
     }
 
-    /// Every member is finished; the moderator is not released here even when it is also a member.
-    private func releaseEveryone() -> [Effect] {
-        order.filter { $0 != moderator }.map { .release(member: $0) }
+    /// A healthy moderator can reuse its terminal. If it failed as a member, the process could be dead
+    /// or still answering the old prompt. Release it so the runtime launches a fresh one for synthesis.
+    private func releaseFinishedMembers() -> [Effect] {
+        var restartModerator = false
+        if case .asking(let round) = phase {
+            restartModerator = answer(moderator, round: round)?.isOK == false
+        }
+        return order.filter { $0 != moderator || restartModerator }.map { .release(member: $0) }
     }
 
     // MARK: prompts
@@ -334,28 +328,19 @@ public struct VerdictOrchestrator: Sendable {
             // The order peers appear in is fixed per member per round (see `VerdictPrompts.peerOrder`); an
             // absent peer is shown as producing nothing rather than dropped, as council.py does.
             for peer in VerdictPrompts.peerOrder(others, for: member, round: round) {
-                peers.append(answers[round - 1]?[peer]?.text ?? "")
+                let prior = answer(peer, round: round - 1)
+                peers.append(prior.flatMap { $0.isOK ? $0.text : nil } ?? "")
             }
         }
         return VerdictPrompts.memberPaste(name: member, round: round, rounds: rounds, length: length,
                                           question: question, peerAnswers: peers,
-                                          ownPrevious: answers[round - 1]?[member]?.text)
+                                          ownPrevious: answer(member, round: round - 1)?.text)
     }
 
     private func moderatorPrompt() -> String {
-        let entries = order.map { member -> (label: String, answer: String?, error: String?) in
-            let a = answers[rounds]?[member]
-            guard let a, a.isOK else {
-                return (display(member), nil, a?.done.error ?? "member did not finish")
-            }
-            return (display(member), a.text, nil)
-        }
-        return VerdictPrompts.moderatorPaste(name: moderator, question: question, rounds: rounds, answers: entries)
+        VerdictPrompts.moderatorPaste(name: moderator, question: question, history: history,
+                                       anonymous: anonymous, display: display)
     }
 
     private func display(_ member: String) -> String { displays[member] ?? member }
-
-    private func okMembers(in round: Int) -> [String] {
-        order.filter { answers[round]?[$0]?.isOK == true }
-    }
 }

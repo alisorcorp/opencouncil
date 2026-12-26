@@ -6,10 +6,9 @@ import CouncilCore
 /// The only time a saved request can be sent is the click that queued it.
 @MainActor @Observable
 final class CheckBook {
-    private(set) var records: [CrossCheck] = [] {
-        didSet { pending = records.filter { $0.current.pending } }
-    }
+    private(set) var records: [CrossCheck] = [] { didSet { indexRecords() } }
     private(set) var pending: [CrossCheck] = []
+    private(set) var discussionReplies: [Int: CrossCheck] = [:]
     private(set) var storageIssue: String?
     private let directory: URL
     private let readOnly: Bool
@@ -31,6 +30,17 @@ final class CheckBook {
             records[i].current.status = .failed
             records[i].current.issue = "This check was interrupted. Retry when you’re ready."
         }
+        // Initial assignment does not fire a property observer.
+        indexRecords()
+    }
+
+    private func indexRecords() {
+        pending = records.filter { $0.current.pending }
+        var replies = [Int: CrossCheck]()
+        for check in records where check.method.isDiscussion && check.review.status == .answered {
+            if let anchor = check.review.reply { replies[anchor.index] = check }
+        }
+        discussionReplies = replies
     }
 
     func record(_ id: UUID?) -> CrossCheck? { records.first { $0.id == id } }

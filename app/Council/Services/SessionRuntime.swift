@@ -18,6 +18,7 @@ final class SessionRuntime {
     let directory: URL
     let config: ChatConfig
     let checks: CheckBook
+    let usage: UsageRecorder
     private let branchOrigin: BranchOrigin?
     /// Members in config order that can run in the app (terminal backends with a launch spec).
     let members: [String]
@@ -39,6 +40,10 @@ final class SessionRuntime {
     var onAttention: (@MainActor (_ member: String, _ state: MemberState) -> Void)?
     /// A restart always sends a fresh briefing, so interrupted briefings never need a second paste.
     private static let briefingPrefix = "briefing-"
+    private static let independentPrefix = "independent-"
+    /// The bus stays CLI-compatible. Match the exact post returned by the
+    /// writer on the main actor, never a generic "next user question" flag.
+    private var independentPosts: [Message] = []
     /// Members whose card has already been announced, so one dialog raises one notification.
     private var announced: Set<String> = []
 
@@ -82,6 +87,7 @@ final class SessionRuntime {
         // A runtime can also start from a saved config without opening the chat view first.
         self.config = config.usingCurrentAstra()
         self.checks = checks ?? CheckBook(directory: directory)
+        self.usage = UsageRecorder(directory: directory, config: config)
         self.branchOrigin = BranchOrigin.load(from: directory)
         self.members = config.order.filter { name in
             config.members[name].flatMap { MemberLaunchSpec(name: name, member: $0) } != nil
@@ -158,6 +164,7 @@ final class SessionRuntime {
                                     effort: config.effort,
                                     resumeSessionId: resume ? appState.sessionIds[name] : nil, writer: config.writer)
             if spec.backend == .claude {
+                ctx.leanClaude = appState.leanClaude
                 ctx.claudeSettingsFile = try HookConfig.writeClaudeSettings(
                     sessionDir: directory, member: name, councilExecutable: environment.tools.councilCommand)
             }
@@ -181,6 +188,7 @@ final class SessionRuntime {
             awaitingBriefing.insert(name)
             if plan.isResume { resumeAttempt.insert(name) } else { resumeAttempt.remove(name) }
             if let sid = plan.sessionId { appState.sessionIds[name] = sid }
+            usage.launched(member: name, plan: plan)
             host.launch(plan)
         } catch {
             problems.append(Problem(member: name, message: error.localizedDescription))
@@ -216,6 +224,7 @@ final class SessionRuntime {
     /// anything older was either answered or already superseded by what came after it.
     private func lastFailedDelivery(for member: String) -> Delivery? {
         guard let last = ledger.all(for: member).last, !CrossCheck.Turn.isCheck(last.id),
+              !last.id.hasPrefix(Self.independentPrefix),
               !last.id.hasPrefix(Self.briefingPrefix), last.outcome == .failed,
               last.text?.isEmpty == false else { return nil }
         return last
@@ -235,6 +244,7 @@ final class SessionRuntime {
         // In particular, a refused start must not clear some other runtime's state or lock.
         guard runID != nil else { return }
         runID = nil
+        usage.stop()
         ticker?.cancel()
         ticker = nil
         screens.forgetAll()
@@ -248,6 +258,7 @@ final class SessionRuntime {
         launchEnvironment = nil
         resumeAttempt = []
         interrupted = [:]
+        independentPosts = []
         hosts = [:]
         lockedMembers = []
         // Whatever was in flight did not finish; say so on the bus rather than leaving it open for ever.
@@ -290,9 +301,26 @@ final class SessionRuntime {
 
     /// Posts the user's message to the bus. The tail picks it up like any other post, so the CLI and the app
     /// route identically and the transcript stays in step.
-    func post(_ text: String, as sender: String = Message.userSender, routingText: String? = nil) throws {
-        try Bus(directory: directory).append(sender: sender, text: text, members: config.order, routingText: routingText)
+    func post(_ text: String, as sender: String = Message.userSender, routingText: String? = nil,
+              independently: Bool = false) throws {
+        let post = try Bus(directory: directory).append(sender: sender, text: text, members: config.order, routingText: routingText)
+        if independently && post.isFromUser { independentPosts.append(post) }
         busTail?.poll()
+    }
+
+    var independentRound: IndependentRound? { router.independentRound }
+
+    var availableForIndependent: Set<String> {
+        Set(members.filter { !muted.contains($0) && hosts[$0]?.isRunning == true && !state(of: $0).needsAttention })
+    }
+
+    func discuss(_ question: ChatAnchor) throws {
+        // Persist consumption before any terminal sees this request. On a
+        // write failure leave the offer intact, with no model work started.
+        let available = availableForIndependent
+        guard let held = independentRound, held.question == question, held.canDiscuss(available: available) else { return }
+        appState = try SessionAppState.update(in: directory) { $0.independentRound = nil }
+        if router.discuss(question, available: available) { runRouter() }
     }
 
     /// The first batch is history. Establish that boundary before start() returns, so a message sent
@@ -323,7 +351,8 @@ final class SessionRuntime {
 
     private func seedRouter(_ history: [Message]) {
         messages = history
-        router = ChatRouter(members: members, budget: appState.budget ?? config.budget ?? 20, history: messages)
+        router = ChatRouter(members: members, budget: appState.budget ?? config.budget ?? 20, history: messages,
+                            independentRound: appState.independentRound, mentionRoster: config.order)
         router.directReplyMembers = Set(members.filter { config.members[$0]?.backend == "dsh" })
         router.muted = Set(appState.muted)
     }
@@ -333,7 +362,9 @@ final class SessionRuntime {
     private func received(_ batch: [Message], replay: Bool) {
         if replay, !batch.starts(with: messages) {
             checks.interrupt()
+            independentPosts = []
             seedRouter(batch)
+            if appState.independentRound != independentRound { saveState() }
             return
         }
         let fresh = replay ? Array(batch.dropFirst(messages.count)) : batch
@@ -356,8 +387,17 @@ final class SessionRuntime {
             }
             onPost?(m.sender, m.text, greeting)
         }
-        if hasNewGreetings { saveState() }
-        for effect in router.append(fresh, contextOnly: contextOnly) { perform(effect) }
+        var independent = IndexSet()
+        for (offset, m) in fresh.enumerated() where m.isFromUser && independentPosts.first == m {
+            independentPosts.removeFirst()
+            independent.insert(offset)
+        }
+        for effect in router.append(fresh, contextOnly: contextOnly, independent: independent) { perform(effect) }
+        // A tool missing at launch won't emit a later exit event.
+        if !independent.isEmpty, let held = independentRound {
+            for name in held.waiting.subtracting(availableForIndependent) { router.memberUnavailable(name) }
+        }
+        if hasNewGreetings || appState.independentRound != independentRound { saveState() }
         try? Transcript.write(config: config, messages: messages, to: directory)
         runRouter()
     }
@@ -375,10 +415,15 @@ final class SessionRuntime {
         for name in members where awaitingBriefing.contains(name) && !muted.contains(name) {
             guard supervisor.isReady(name), !lockedMembers.contains(name), hosts[name]?.isRunning == true else { continue }
             awaitingBriefing.remove(name)
+            // A late hello must not direct its member to read a live file
+            // containing the faster members' answers.
+            let frozen = !independentPosts.isEmpty || router.hasIndependentQuestion(for: name)
+                || independentRound?.members.contains(name) == true
             let text = Briefing.briefing(name: name, members: config.order, cwd: cwd.path,
-                                         resumeDirectory: resuming || branchOrigin != nil ? directory : nil,
+                                         resumeDirectory: !frozen && (resuming || branchOrigin != nil) ? directory : nil,
                                          directReply: config.members[name]?.backend == "dsh",
-                                         writer: config.writer, branch: branchOrigin)
+                                         writer: config.writer, branch: frozen ? nil : branchOrigin)
+                + (frozen ? "\nDo not read the live log or transcript. Wait for a delivery with its own context." : "")
             performSupervisor(supervisor.send(text, to: name, upTo: messages.last?.id ?? 0, now: now,
                                               deliveryID: Self.briefingPrefix + UUID().uuidString))
         }
@@ -388,7 +433,15 @@ final class SessionRuntime {
             guard let delivery = interrupted.removeValue(forKey: name), let text = delivery.text else { continue }
             send(Briefing.interruptedNote + text, to: name, autoTagPeers: delivery.autoTagPeers == true, now: now)
         }
-        for effect in router.tick(now: now, ready: readyForDelivery) { perform(effect) }
+        // If a resume briefing was already in flight when the user asked,
+        // let that read finish before the first answer reaches transcript.md.
+        var ready = readyForDelivery
+        if (resuming || branchOrigin != nil), members.contains(where: {
+            supervisor.deliveryID(for: $0)?.hasPrefix(Self.briefingPrefix) == true && router.hasIndependentQuestion(for: $0)
+        }) {
+            ready = ready.filter { !router.hasIndependentQuestion(for: $0) }
+        }
+        for effect in router.tick(now: now, ready: ready) { perform(effect) }
         dispatchChecks(now: now)
     }
 
@@ -405,6 +458,7 @@ final class SessionRuntime {
     }
 
     private func dispatchChecks(now: Date) {
+        guard independentPosts.isEmpty, independentRound?.waiting.isEmpty != false else { return }
         for check in checks.pending where check.current.status == .queued {
             let member = check.recipient
             guard hosts[member]?.isRunning == true, !state(of: member).hasGivenUp, !muted.contains(member) else {
@@ -427,6 +481,13 @@ final class SessionRuntime {
         switch effect {
         case .deliver(let member, let text):
             send(text, to: member, autoTagPeers: !router.wrapping)
+        case .independent(let member, let text, let through):
+            performSupervisor(supervisor.send(text, to: member, upTo: through, now: Date(),
+                                              deliveryID: Self.independentPrefix + UUID().uuidString))
+        case .discussion(let member, let text):
+            performSupervisor(supervisor.send(text, to: member, upTo: messages.last?.id ?? 0, now: Date(),
+                                              deliveryID: Self.independentPrefix + "discussion-" + UUID().uuidString,
+                                              autoTagPeers: true))
         case .note(let text):
             postNote(text)
         }
@@ -511,6 +572,7 @@ final class SessionRuntime {
     }
 
     private func handle(member: String, raw: RawEvent, events: [MemberEvent]) {
+        usage.observe(raw)
         for event in events { apply(event, to: member) }
         onEvent?(member, raw, events)
     }
@@ -574,9 +636,10 @@ final class SessionRuntime {
             case .finished(let member):
                 router.memberFinished(member)
             case .unavailable(let member):
-                router.memberUnavailable(member)
+                router.memberUnavailable(member, inFlight: supervisor.hasDeliveryInFlight(for: member))
             }
         }
+        if appState.independentRound != independentRound { saveState() }
         syncStatuses()
     }
 
@@ -623,6 +686,20 @@ final class SessionRuntime {
     func isSlow(_ member: String, now: Date = Date()) -> Bool { supervisor.isSlow(member, now: now) }
     func hasDeliveryInFlight(for member: String) -> Bool { supervisor.hasDeliveryInFlight(for: member) }
 
+    /// A quiet gap between a post and its queued follow-up isn't the end of the discussion.
+    var discussionInProgress: Bool {
+        members.contains { name in
+            guard !muted.contains(name) else { return false }
+            if hasDeliveryInFlight(for: name) || (hosts[name]?.isRunning == true && router.hasPendingDelivery(for: name)) {
+                return true
+            }
+            switch statuses[name] {
+            case .working, .starting: return true
+            default: return false
+            }
+        }
+    }
+
     private func postNote(_ text: String) {
         _ = try? Bus(directory: directory).append(sender: Message.systemSender, text: text,
                                                   kind: Message.kindNote, members: config.order)
@@ -635,6 +712,7 @@ final class SessionRuntime {
     private func reportInterruptedDeliveries(now: Date) {
         guard let orphans = try? ledger.closeOrphans(at: MessageTime.format(now)), !orphans.isEmpty else { return }
         for delivery in orphans where members.contains(delivery.member) && !CrossCheck.Turn.isCheck(delivery.id)
+            && !delivery.id.hasPrefix(Self.independentPrefix)
             && !delivery.id.hasPrefix(Self.briefingPrefix) {
             if delivery.text != nil {
                 interrupted[delivery.member] = delivery      // the most recent one wins
@@ -673,6 +751,7 @@ final class SessionRuntime {
                 $0.sessionIds = appState.sessionIds
                 $0.live = appState.live
                 $0.greetings = appState.greetings
+                $0.independentRound = independentRound
                 $0.muted = appState.muted
                 $0.budget = appState.budget
                 $0.cwdOverride = appState.cwdOverride

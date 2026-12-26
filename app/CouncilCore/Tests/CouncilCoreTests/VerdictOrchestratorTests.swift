@@ -144,6 +144,8 @@ final class VerdictOrchestratorTests: XCTestCase {
         XCTAssertEqual(written[0].3.error, "no answer in 30 minutes")
         XCTAssertEqual(written[0].2, "", "a failed round writes an empty answer file, as cmd_member does")
         XCTAssertEqual(o.phase, .moderating, "two answers are enough to synthesize")
+        XCTAssertTrue(effects.dropLast().contains(.release(member: "deepseek")),
+                      "the failed member must get a fresh terminal before it moderates")
     }
 
     func testTheModeratorIsToldWhoDidNotAnswer() {
@@ -233,6 +235,69 @@ final class VerdictOrchestratorTests: XCTestCase {
         XCTAssertTrue(text.contains("## Claude\n\nclaude revised"), text)
         XCTAssertFalse(text.contains("claude round one"), "only the final round is synthesized")
         XCTAssertTrue(text.contains("(final round 2 of 2)"))
+    }
+
+    func testTheModeratorGetsEachLastSuccessAndTheRoundItCameFrom() {
+        let members = ["claude", "codex", "deepseek", "kimi", "gemini"]
+        let aliases = ["claude": "Model A", "codex": "Model B", "deepseek": "Model C",
+                       "kimi": "Model D", "gemini": "Model E"]
+        var o = make(rounds: 3, order: members, moderator: "chair", displays: aliases)
+        _ = o.begin(now: t0)
+        _ = o.answered("claude", text: "Check the shipping date.", now: t0)
+        for member in ["codex", "deepseek", "kimi"] { _ = o.answered(member, text: "superseded", now: t0) }
+        _ = o.failed("gemini", reason: "gemini unavailable", now: t0)
+
+        _ = o.failed("claude", reason: "claude exited", now: t0)
+        _ = o.answered("codex", text: "superseded", now: t0)
+        _ = o.answered("deepseek", text: "superseded", now: t0)
+        let third = o.answered("kimi", text: "Test the rollback.", now: t0)
+        XCTAssertEqual(asked(third), ["codex", "deepseek", "kimi"])
+        _ = o.answered("codex", text: "Ship Friday.", now: t0)
+        _ = o.answered("deepseek", text: "Ship Monday.", now: t0)
+        let effects = o.failed("kimi", reason: "kimi timed out", now: t0)
+
+        guard case .moderate(_, let text) = effects.last else { return XCTFail("no moderator") }
+        XCTAssertEqual(o.answeredMembers, ["claude", "codex", "deepseek", "kimi"])
+        XCTAssertTrue(text.contains("## Model A\n\nAnswer from round 1 of 3. No later revision. Round 2 failed. No result recorded for round 3.\n\nCheck the shipping date."))
+        XCTAssertTrue(text.contains("## Model B\n\nAnswer from round 3 of 3.\n\nShip Friday."))
+        XCTAssertTrue(text.contains("## Model C\n\nAnswer from round 3 of 3.\n\nShip Monday."))
+        XCTAssertTrue(text.contains("## Model D\n\nAnswer from round 2 of 3. No later revision. Round 3 failed.\n\nTest the rollback."))
+        XCTAssertTrue(text.contains("## Model E\n\nNo usable answer recorded. Round 1 failed."))
+        XCTAssertTrue(text.contains("Score agreement among final-round answers only."))
+        XCTAssertFalse(text.contains("superseded"))
+        XCTAssertFalse(text.contains("final round 3 of 3"))
+        for name in members { XCTAssertFalse(text.contains(name), "diagnostics must not identify \(name)") }
+        XCTAssertTrue(VerdictPrompts.directReply(text, name: "chair").hasSuffix("Council posts your final answer automatically."))
+    }
+
+    func testFailedRevisionsStillLeaveTwoDistinctPositionsToSynthesizeAndRetry() {
+        var o = make(rounds: 2, order: ["claude", "codex"], moderator: "chair")
+        _ = o.begin(now: t0)
+        _ = o.answered("claude", text: "Wait.", now: t0)
+        _ = o.answered("codex", text: "Ship.", now: t0)
+        _ = o.failed("claude", reason: "timeout", now: t0)
+        let effects = o.received(unreadable(from: "codex"), now: t0)
+        guard case .moderate(_, let text) = effects.last else { return XCTFail("no moderator") }
+        XCTAssertTrue(text.contains("Wait."))
+        XCTAssertTrue(text.contains("Ship."))
+        XCTAssertTrue(text.contains("final-round consensus cannot be established"))
+        XCTAssertFalse(text.contains(Bus.unreadableReason))
+        _ = o.moderatorFailed("stopped", now: t0)
+        XCTAssertEqual(o.retryModerator(now: t0), [.moderate(member: "chair", text: text)])
+    }
+
+    func testOneMemberCannotMeetTheMinimumByAnsweringTwice() {
+        let ok = RunDone(status: "ok")
+        var o = VerdictOrchestrator(question: "Q", order: ["a", "b", "a"], rounds: 2, length: "short",
+                                    moderator: "chair", answers: [
+                                        1: ["a": .init(text: "First", done: ok),
+                                            "b": .init(text: "  \n", done: ok)],
+                                        2: ["a": .init(text: "Second", done: ok)],
+                                    ])
+        _ = o.begin(now: t0)
+        XCTAssertEqual(o.answeredMembers, ["a"])
+        XCTAssertEqual(o.phase, .abandoned(VerdictOrchestrator.tooFewAnswers))
+        XCTAssertTrue(o.retryModerator(now: t0).isEmpty)
     }
 
     // MARK: the verdict
@@ -346,6 +411,20 @@ final class VerdictOrchestratorTests: XCTestCase {
         guard case .moderate(_, let text) = effects.last else { return XCTFail("no moderate") }
         XCTAssertTrue(text.contains("## Model A"), text)
         XCTAssertFalse(text.lowercased().contains("claude"), "the real names never reach the moderator")
+    }
+
+    func testAnAnonymousFailureCannotRevealTheBackendInASingleRound() {
+        var o = VerdictOrchestrator(question: "Q", order: ["claude", "codex", "kimi"],
+                                    rounds: 1, length: "short", moderator: "chair",
+                                    displays: ["claude": "Model A", "codex": "Model B", "kimi": "Model C"],
+                                    anonymous: true)
+        _ = o.begin(now: t0)
+        _ = o.answered("claude", text: "yes", now: t0)
+        _ = o.answered("codex", text: "no", now: t0)
+        let effects = o.failed("kimi", reason: "kimi cannot run here", now: t0)
+        guard case .moderate(_, let text) = effects.last else { return XCTFail("no moderator") }
+        XCTAssertTrue(text.contains("## Model C\n\n(no answer: member did not finish)"))
+        XCTAssertFalse(text.contains("kimi"))
     }
     // MARK: picking a run back up off disk
 
