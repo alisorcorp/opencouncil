@@ -168,16 +168,14 @@ answer in that member's terminal. Claude Code does the same in a folder it hasn'
 override that's supposed to pre-approve this, and it doesn't work: tested against codex-cli 0.154.0, the dialog
 appears anyway. Answering it once per folder is enough, since Codex remembers.
 
-**It still freezes sometimes.** The app can stop responding for a few seconds while replies are arriving.
-Two of those were sampled and the time went on SwiftUI resolving the text layout of every message at once, so
-a fix for that shipped in September and it is rarer now. It is not gone: one turned up on 17 September five
-messages into a conversation, which also killed the theory that it fires at a predictable size. The app
-comes back on its own and nothing is lost.
+**Occasional pauses.** Earlier versions sometimes froze for several seconds as replies arrived.
+Stack samples pointed to SwiftUI laying out message text. The v2.0 replay tests haven’t reproduced
+that freeze during replies. Resizing the window while jumping through a long chat can still cause a pause.
 
-Every launch watches itself for this, so if it happens to you there is a stack waiting in
-`~/Library/Logs/Council` named for the minute it started. Sending me that file is the most useful thing anyone
-can do about this. The watchdog pings the main thread four times a second and does nothing else until one of
-those pings goes unanswered for a second and a half; set `COUNCIL_WATCHDOG=0` if you would rather it didn't.
+If the main thread takes more than 1.5 seconds to answer a check, Council tries to save a stack sample
+at `~/Library/Logs/Council/stall-*.txt`. If you report a freeze, describe what you were doing. Check
+the sample for private information such as local file paths before sharing it. To disable the watchdog,
+launch Council with `COUNCIL_WATCHDOG=0`.
 
 **No signed download.** Distributing a built app needs a Developer ID certificate and notarization, which this
 project doesn't have yet. Building from source is the only route.
