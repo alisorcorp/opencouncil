@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // MARK: - Overview
@@ -25,7 +26,10 @@ struct TextSelectionInteraction: ViewModifier {
         content
           .overlayTextLayoutCollection { layoutCollection in
             Color.clear
-              .onChange(of: AnyTextLayoutCollection(layoutCollection), initial: true) {
+              // A resize can produce several provisional layouts in the same frame.
+              // Resolve the latest value after layout. Replacing the subscription
+              // cancels pending deliveries and the model skips unchanged layouts.
+              .onReceive(Just(layoutCollection).receive(on: RunLoop.main)) { layoutCollection in
                 model.setCoordinator(coordinator)
                 model.setLayoutCollection(layoutCollection)
               }

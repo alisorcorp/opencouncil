@@ -1,11 +1,11 @@
 import SwiftUI
 import AppKit
 
-/// Menu commands. They travel as notifications rather than through focused values: there is one window, the
-/// receivers are deep in the view tree, and a broadcast keeps the menu from having to know about any of them.
+/// Menu commands are received by the active Council window, even if its sidebar is hidden.
 extension Notification.Name {
     static let councilNewChat = Notification.Name("council.newChat")
     static let councilNewVerdict = Notification.Name("council.newVerdict")
+    static let councilFindSession = Notification.Name("council.findSession")
     static let councilToggleTerminal = Notification.Name("council.toggleTerminal")
     static let councilWrapUp = Notification.Name("council.wrapUp")
     static let councilStopMembers = Notification.Name("council.stopMembers")
@@ -23,6 +23,12 @@ struct CouncilCommands: Commands {
         }
         CommandGroup(after: .appInfo) {
             Button("Environment…", action: openEnvironment)
+        }
+        CommandGroup(after: .textEditing) {
+            Button("Search Chats and Verdicts") {
+                NotificationCenter.default.post(name: .councilFindSession, object: nil)
+            }
+            .keyboardShortcut("f", modifiers: .command)
         }
         CommandMenu("Council") {
             Button("Show Member Terminal") {

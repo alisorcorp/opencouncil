@@ -60,10 +60,11 @@ final class LaunchPlanTests: XCTestCase {
         var spec = try XCTUnwrap(specs()["claude"])
         XCTAssertFalse(try LaunchPlanner.plan(member: spec, context: context()).arguments.contains("--model"),
                        "no model named, so the user's own Claude Code default should stand")
-        spec.model = "claude-opus-5-5"
+        spec.model = "claude-opus-5-6"
         let args = try LaunchPlanner.plan(member: spec, context: context()).arguments
         let at = try XCTUnwrap(args.firstIndex(of: "--model"), "a model named in council.toml never reached claude")
-        XCTAssertEqual(args[at + 1], "claude-opus-5-5")
+        XCTAssertEqual(args[at + 1], "claude-opus-5-6")
+        spec.model = "claude-opus-5-5" // a previously saved chat
         let resumed = try LaunchPlanner.plan(member: spec, context: context(resume: "abc-123")).arguments
         XCTAssertTrue(resumed.contains("claude-opus-5-5"), "a resumed member must keep the model it was given")
     }

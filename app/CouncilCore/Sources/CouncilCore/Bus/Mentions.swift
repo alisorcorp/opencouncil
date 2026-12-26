@@ -7,7 +7,7 @@ import Foundation
 /// exactly the named members, so a false one silently drops everyone else; a missed one just broadcasts, which
 /// is the default anyway, so the boundary errs toward broadcasting.
 public enum Mentions {
-    nonisolated(unsafe) private static let regex = try! NSRegularExpression(pattern: "(?<!\\S)@([a-z][a-z0-9_-]*)", options: [.caseInsensitive])
+    private static let regex = try! NSRegularExpression(pattern: "(?<!\\S)@([a-z][a-z0-9_-]*)", options: [.caseInsensitive])
 
     public static func extract(from text: String, members: [String]) -> [String] {
         var found: [String] = []

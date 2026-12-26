@@ -34,6 +34,29 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(cfg.memberOrder, ["claude", "claude-opus", "codex", "deepseek", "gemini"])
     }
 
+    func testAppModelOverrideKeepsLaunchSettingsOnlyForTheSameBackend() throws {
+        let cfg = try CouncilConfig.parse("""
+        [members.claude]
+        backend = "claude"
+        model = "claude-opus-5-5"
+        chat_args = ["--permission-mode", "default"]
+        [members.deepseek]
+        backend = "pi"
+        chat_args = ["--pi-only"]
+        [app.members.claude]
+        label = "Claude Opus 5.6"
+        model = "claude-opus-5-6"
+        [app.members.deepseek]
+        backend = "dsh"
+        """)
+        let claude = try XCTUnwrap(cfg.members["claude"])
+        XCTAssertEqual(claude.backend, .claude)
+        XCTAssertEqual(claude.label, "Claude Opus 5.6")
+        XCTAssertEqual(claude.model, "claude-opus-5-6")
+        XCTAssertEqual(claude.chatArgs, ["--permission-mode", "default"])
+        XCTAssertNil(cfg.members["deepseek"]?.chatArgs)
+    }
+
     func testChatFallsBackToDefaults() throws {
         let cfg = try CouncilConfig.parse("""
         [defaults]

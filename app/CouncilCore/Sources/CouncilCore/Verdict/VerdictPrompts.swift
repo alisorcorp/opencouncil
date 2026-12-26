@@ -79,6 +79,14 @@ public enum VerdictPrompts {
         + "council post --as {name} - <<'COUNCIL'\nyour answer, however it is punctuated\nCOUNCIL\n"
         + "Post exactly one message, and put the whole answer in it."
 
+    /// ACP posts the final text itself. Strip only our exact trailing instruction,
+    /// never a command in the question, an attachment or another member’s answer.
+    public static func directReply(_ text: String, name: String) -> String {
+        let suffix = fill(postInstruction, ["name": name])
+        guard text.hasSuffix(suffix) else { return text }
+        return String(text.dropLast(suffix.count)) + "\n\nAnswer directly. Council posts your final answer automatically."
+    }
+
     // MARK: assembly (council.py `member_prompt` / `moderator_prompt`)
 
     /// The system half for a member, with the run's requested length filled in.

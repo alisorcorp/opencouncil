@@ -8,15 +8,10 @@ struct SessionHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12).fill(Palette.accent)
-                IconView(vm.summary.kind == .chat ? .chat : .verdict, size: 24)
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(vm.title).font(Typography.font(17, .bold)).lineLimit(1)
-                Text(subtitle).font(Typography.callout).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(vm.title).font(Typography.font(22, .bold)).tracking(-0.45)
+                    .foregroundStyle(Palette.ink).lineLimit(1).help(vm.title)
+                Text(subtitle).font(Typography.callout).foregroundStyle(Palette.secondaryText).lineLimit(1)
             }
             Spacer()
             HStack(spacing: -8) {
@@ -29,23 +24,23 @@ struct SessionHeader: View {
             Button { SessionExport.export(vm.summary) } label: {
                 Image(systemName: "square.and.arrow.up")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(QuietButtonStyle())
+            .accessibilityLabel("Export session")
             .help("Export the whole session as an HTML page")
             if vm.isLive {
                 Button("Stop members") { vm.stopMembers() }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(QuietButtonStyle())
                     .help("Terminate this session's members")
             }
             if vm.detailMode != .conversation {
                 Button { vm.detailMode = .conversation } label: {
-                    HStack(spacing: 6) { IconView(.back, size: 16); Text("Back to chat") }
+                    Label(vm.summary.kind == .chat ? "Back to chat" : "Back to verdict", systemImage: "arrow.left")
+                        .font(Typography.bodyMedium).padding(.horizontal, 11).frame(height: 32).councilEdge()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(Palette.surface)
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, 26)
+        .padding(.top, 18).padding(.bottom, 14)
     }
 }

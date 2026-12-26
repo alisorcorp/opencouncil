@@ -50,7 +50,7 @@ final class SheetMemoryTests: XCTestCase {
     }
 
     func testAChoiceComesBackAsItWasLeft() {
-        let chat = SheetMemory.Chat(members: ["claude", "kimi"], effort: "high", budget: 30)
+        let chat = SheetMemory.Chat(members: ["claude", "kimi"], effort: "high", budget: 30, writer: "claude")
         SheetMemory.save(chat, key: SheetMemory.chatKey, to: store)
         XCTAssertEqual(SheetMemory.load(SheetMemory.Chat.self, key: SheetMemory.chatKey, from: store), chat)
 
@@ -59,6 +59,13 @@ final class SheetMemoryTests: XCTestCase {
         SheetMemory.save(verdict, key: SheetMemory.verdictKey, to: store)
         XCTAssertEqual(SheetMemory.load(SheetMemory.Verdict.self, key: SheetMemory.verdictKey, from: store),
                        verdict)
+    }
+
+    func testOldChatChoicesKeepNormalAccess() throws {
+        let data = Data(#"{"members":["claude","codex"],"effort":"high","budget":20}"#.utf8)
+        let chat = try JSONDecoder().decode(SheetMemory.Chat.self, from: data)
+        XCTAssertNil(chat.writer)
+        XCTAssertEqual(chat.members, ["claude", "codex"])
     }
 
     /// The two sheets keep separate answers: a verdict roster is not a chat roster.

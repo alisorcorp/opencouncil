@@ -15,7 +15,10 @@ final class SessionsModel {
     private let store: SessionStore
     private var watchers: [DirectoryWatcher] = []
     private var refreshTask: Task<Void, Never>?
-    private var refreshing = false
+    @ObservationIgnored private var snapshot: SessionStore.SidebarSnapshot?
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var rescan = false
+    @ObservationIgnored private var readDuringScan: Set<String> = []
     /// A session just created from a sheet that should start as soon as its view exists.
     private var autoStart: String?
 
@@ -49,22 +52,35 @@ final class SessionsModel {
     }
 
     func refresh() async {
-        if refreshing { return }
-        refreshing = true
-        defer { refreshing = false }
-        let store = self.store
-        let result = await Task.detached(priority: .utility) { () -> ([SessionSummary], [String: Int]) in
-            let list = store.scan()
-            var counts: [String: Int] = [:]
-            for s in list where s.kind == .chat {
-                let msgs = (try? Bus(directory: s.directory).readAll()) ?? []
-                counts[s.id] = SessionAppState.load(from: s.directory).unreadCount(in: msgs)
-            }
-            return (list, counts)
-        }.value
-        sessions = result.0
-        unread = result.1
-        if let sel = selectedID, !sessions.contains(where: { $0.id == sel }) { selectedID = nil }
+        // A watcher, rename or sheet may have changed the directory after enumeration started.
+        // Coalesce such requests into a follow-up scan and let every caller await the fresh list.
+        if let scanTask {
+            rescan = true
+            await scanTask.value
+            return
+        }
+        let selection = selectedID
+        let task = Task { [store] in
+            defer { scanTask = nil }
+            repeat {
+                rescan = false
+                let previous = snapshot
+                let result = await Task.detached(priority: .utility) {
+                    store.scanSidebar(previous: previous)
+                }.value
+                snapshot = result
+                defer { readDuringScan.removeAll() }
+                guard !rescan else { continue }
+
+                var counts = result.unread
+                for id in readDuringScan where counts[id] != nil { counts[id] = 0 }
+                sessions = result.sessions
+                unread = counts
+                if let selection, selectedID == selection, summary(for: selection) == nil { selectedID = nil }
+            } while rescan
+        }
+        scanTask = task
+        await task.value
     }
 
     func summary(for id: String?) -> SessionSummary? {
@@ -72,7 +88,11 @@ final class SessionsModel {
         return sessions.first { $0.id == id }
     }
 
-    func markRead(_ id: String) { unread[id] = 0 }
+    func markRead(_ id: String) {
+        // The background scan may already have read the old lastSeenId.
+        if scanTask != nil { readDuringScan.insert(id) }
+        unread[id] = 0
+    }
 
     /// Where the last chat was working, as the default for the next one.
     var lastUsedFolder: URL? {
@@ -80,18 +100,12 @@ final class SessionsModel {
     }
 
     /// Rescans and selects a session that was just created — a chat or a run — so the user lands in it.
-    ///
-    /// It waits for the scan to actually list it rather than refreshing once: the directory watcher fires on
-    /// the new folder too, and `refresh` skips a scan while one is already running, so a single await could
-    /// return before the session exists and leave the detail pane on "No session selected".
     func select(newSessionAt directory: URL, startImmediately: Bool = false) async {
         let id = directory.lastPathComponent
-        if startImmediately { autoStart = id }
-        for _ in 0..<40 {
-            await refresh()
-            if sessions.contains(where: { $0.id == id }) { break }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
+        let selection = selectedID
+        await refresh()
+        guard !Task.isCancelled, selectedID == selection, summary(for: id) != nil else { return }
+        autoStart = startImmediately ? id : nil
         selectedID = id
     }
 

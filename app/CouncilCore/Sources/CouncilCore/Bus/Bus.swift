@@ -136,10 +136,10 @@ public struct Bus: Sendable, Equatable {
     /// Appends a message. `members` is the roster used to resolve mentions (config.json `order`).
     @discardableResult
     public func append(sender: String, text: String, kind: String = Message.kindMessage, members: [String],
-                       now: Date = Date()) throws -> Message {
+                       now: Date = Date(), routingText: String? = nil) throws -> Message {
         let trimmed = text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         let msg = Message(id: MessageTime.nowNanoseconds(), ts: MessageTime.format(now), sender: sender, kind: kind,
-                          text: trimmed, to: Mentions.extract(from: trimmed, members: members))
+                          text: trimmed, to: Mentions.extract(from: routingText ?? trimmed, members: members))
         try appendRaw(msg)
         return msg
     }

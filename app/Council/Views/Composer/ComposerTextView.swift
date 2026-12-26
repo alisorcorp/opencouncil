@@ -10,6 +10,8 @@ struct ComposerTextView: NSViewRepresentable {
     @Binding var mention: MentionQuery?
     /// Set to a member name to replace the `@word` at the caret with it; cleared once applied.
     @Binding var completion: String?
+    var isComposing: Binding<Bool> = .constant(false)
+    var focusRequest = 0
     var minHeight: CGFloat = 21
     var maxHeight: CGFloat = 170
     /// Reports the height the text currently needs, so the composer can grow with it.
@@ -25,13 +27,42 @@ struct ComposerTextView: NSViewRepresentable {
         let prefix: String
         /// Range of the whole `@word` in the text, for replacement.
         let range: NSRange
+
+        // Match CouncilCore.Mentions. A slash or punctuation before @ would offer a
+        // recipient the router ignores, and '-' and '_' can be part of the name.
+        private static let boundary = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-").inverted
+
+        @MainActor
+        static func atCaret(in view: NSTextView) -> Self? {
+            let selection = view.selectedRange()
+            let caret = selection.location
+            guard !view.hasMarkedText(), selection.length == 0, view.selectedRanges.count == 1,
+                  let text = view.textStorage?.mutableString, caret > 0, caret <= text.length else { return nil }
+            let at = text.rangeOfCharacter(from: boundary, options: .backwards,
+                                           range: NSRange(location: 0, length: caret)).location
+            guard at != NSNotFound, text.character(at: at) == 0x40 else { return nil }
+            if at > 0 {
+                guard let previous = UnicodeScalar(text.character(at: at - 1)),
+                      CharacterSet.whitespacesAndNewlines.contains(previous) else { return nil }
+            }
+            // Filter on the prefix, but replace the full token when editing in its middle.
+            let prefix = text.substring(with: NSRange(location: at + 1, length: caret - at - 1))
+            let end = text.rangeOfCharacter(from: boundary, options: [],
+                                            range: NSRange(location: caret, length: text.length - caret)).location
+            return Self(prefix: prefix.lowercased(),
+                        range: NSRange(location: at, length: (end == NSNotFound ? text.length : end) - at))
+        }
     }
 
     func makeNSView(context: Context) -> NSScrollView {
         let textView = ComposerNSTextView()
         textView.delegate = context.coordinator
-        textView.onCommandReturn = { context.coordinator.parent.onSubmit() }
+        textView.onCommandReturn = { [weak coordinator = context.coordinator] in coordinator?.parent.onSubmit() }
+        textView.setAccessibilityLabel("Message the council")
+        textView.setAccessibilityHelp("Return to send, Shift-Return for a new line. Type @ to choose a member.")
         textView.drawsBackground = false
+        textView.insertionPointColor = NSColor(Palette.accent)
+        textView.textColor = NSColor(Palette.ink)
         textView.isRichText = false
         textView.allowsUndo = true
         textView.font = Typography.nsFont(14, .regular) ?? .systemFont(ofSize: NSFont.systemFontSize + 1)
@@ -55,17 +86,23 @@ struct ComposerTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let focus = context.coordinator.parent.focusRequest != focusRequest
         context.coordinator.parent = self
-        guard let textView = scroll.documentView as? NSTextView else { return }
-        if textView.string != text {
-            textView.string = text
-            DispatchQueue.main.async { context.coordinator.publishMention() }
+        context.coordinator.applyDraft()
+        if focus {
+            DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+                guard let view = coordinator?.textView, !view.hasMarkedText() else { return }
+                let end = NSRange(location: view.string.utf16.count, length: 0)
+                view.setSelectedRange(end)
+                view.scrollRangeToVisible(end)
+                coordinator?.focus()
+            }
         }
         // Inserting a picked name and measuring the text both report back to SwiftUI — the draft, the mention,
         // the height, the cleared request — and this runs *inside* a view update, where writing state is
         // undefined behaviour. AppKit knows the answers now; SwiftUI hears them once this update has finished.
         if let name = completion { context.coordinator.completeAfterUpdate(with: name) }
-        DispatchQueue.main.async { context.coordinator.reportHeight() }
+        context.coordinator.measureAfterUpdate()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -77,6 +114,24 @@ struct ComposerTextView: NSViewRepresentable {
 
         init(_ parent: ComposerTextView) { self.parent = parent }
 
+        // AppKit's typing undo actions reference ranges in this specific draft. They
+        // must disappear on send without clearing other editors' window-wide undo.
+        private let draftUndoManager = UndoManager()
+        func undoManager(for view: NSTextView) -> UndoManager? { draftUndoManager }
+
+        /// AppKit shows uncommitted IME input before it reports a draft change.
+        /// A status refresh must leave that text and its candidate list alone.
+        func applyDraft() {
+            guard let textView, !textView.hasMarkedText(), textView.string != parent.text else { return }
+            textView.breakUndoCoalescing()
+            draftUndoManager.removeAllActions()
+            // Assigning the string can synchronously notify the selection delegate.
+            textView.delegate = nil
+            textView.string = parent.text
+            textView.delegate = self
+            DispatchQueue.main.async { [weak self] in self?.publishMention() }
+        }
+
         /// Puts the caret back in the composer (after a mention was picked with the mouse, say).
         func focus() {
             guard let textView else { return }
@@ -85,7 +140,7 @@ struct ComposerTextView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
-            setText(textView.string)
+            if !textView.hasMarkedText() { setText(textView.string) }
             publishMention()
             reportHeight()
         }
@@ -96,6 +151,16 @@ struct ComposerTextView: NSViewRepresentable {
         /// The last height SwiftUI was told about. Re-reporting the same number is still a state write, and one
         /// per update is what "tried to update multiple times per frame" was counting.
         private var reportedHeight: CGFloat?
+        private var measurementPending = false
+
+        func measureAfterUpdate() {
+            guard !measurementPending else { return }
+            measurementPending = true
+            DispatchQueue.main.async { [weak self] in
+                self?.measurementPending = false
+                self?.reportHeight()
+            }
+        }
 
         func reportHeight() {
             guard let textView, let layout = textView.layoutManager, let container = textView.textContainer else { return }
@@ -124,29 +189,9 @@ struct ComposerTextView: NSViewRepresentable {
         /// The `@word` the caret sits in, if the caret is inside one.
         func publishMention() {
             guard let textView else { return }
-            let text = textView.string as NSString
-            let caret = textView.selectedRange().location
-            guard caret <= text.length else { setMention(nil); return }
-            var start = caret
-            while start > 0 {
-                let c = text.character(at: start - 1)
-                if c == UInt16(UnicodeScalar("@").value) {
-                    // "a@b" is an address, not a mention.
-                    if start - 1 > 0, !isSeparator(text.character(at: start - 2)) { setMention(nil); return }
-                    let range = NSRange(location: start - 1, length: caret - start + 1)
-                    let prefix = text.substring(with: NSRange(location: start, length: caret - start))
-                    setMention(MentionQuery(prefix: prefix.lowercased(), range: range))
-                    return
-                }
-                if isSeparator(c) { break }
-                start -= 1
-            }
-            setMention(nil)
-        }
-
-        private func isSeparator(_ c: unichar) -> Bool {
-            guard let scalar = UnicodeScalar(c) else { return true }
-            return CharacterSet.whitespacesAndNewlines.contains(scalar) || CharacterSet.punctuationCharacters.contains(scalar)
+            let marked = textView.hasMarkedText()
+            if parent.isComposing.wrappedValue != marked { parent.isComposing.wrappedValue = marked }
+            setMention(MentionQuery.atCaret(in: textView))
         }
 
         /// Applies a name picked from the mention list, once the view update that asked for it has ended.
@@ -155,19 +200,26 @@ struct ComposerTextView: NSViewRepresentable {
         /// SwiftUI may run the update more than once before this gets its turn, and the request is still set on
         /// every one of them: the first edit clears it, and the rest find nothing to do.
         func completeAfterUpdate(with name: String) {
+            let query = parent.mention
             DispatchQueue.main.async { [weak self] in
-                guard let self, parent.completion != nil else { return }
-                complete(with: name)
+                guard let self, parent.completion == name else { return }
+                if parent.mention == query { complete(with: name) }
                 parent.completion = nil
             }
         }
 
-        /// Replaces the `@word` at the caret with `@name `, as one undoable edit.
+        /// Keep existing punctuation or spacing after a mention, even when editing mid-draft.
         func complete(with name: String) {
-            guard let textView, let mention = parent.mention else { return }
-            let replacement = "@\(name) "
-            if textView.shouldChangeText(in: mention.range, replacementString: replacement) {
-                textView.replaceCharacters(in: mention.range, with: replacement)
+            guard let textView, let mention = parent.mention,
+                  mention == MentionQuery.atCaret(in: textView) else { return }
+            guard let text = textView.textStorage?.mutableString else { return }
+            var range = mention.range
+            let end = NSMaxRange(range)
+            let followedBySpace = end < text.length && text.character(at: end) == 0x20
+            if followedBySpace { range.length += 1 }
+            let replacement = "@\(name)" + (end == text.length || followedBySpace ? " " : "")
+            if textView.shouldChangeText(in: range, replacementString: replacement) {
+                textView.replaceCharacters(in: range, with: replacement)
                 textView.didChangeText()
             }
             setText(textView.string)
@@ -175,16 +227,19 @@ struct ComposerTextView: NSViewRepresentable {
             focus()
         }
 
+        func handleReturn(in view: NSTextView, modifiers: NSEvent.ModifierFlags) {
+            if modifiers.contains(.shift) || modifiers.contains(.option) {
+                view.insertNewlineIgnoringFieldEditor(nil)
+            } else if !parent.onNavigationKey(.accept) {
+                parent.onSubmit()
+            }
+        }
+
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
             switch selector {
             case #selector(NSResponder.insertNewline(_:)):
-                if parent.onNavigationKey(.accept) { return true }
-                let flags = NSApp.currentEvent?.modifierFlags ?? []
-                if flags.contains(.shift) || flags.contains(.option) {
-                    textView.insertNewlineIgnoringFieldEditor(nil)
-                    return true
-                }
-                parent.onSubmit()
+                handleReturn(in: textView, modifiers: NSApp.currentEvent?.modifierFlags ?? [])
                 return true
             case #selector(NSResponder.insertLineBreak(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
                 textView.insertNewlineIgnoringFieldEditor(nil)
@@ -205,7 +260,8 @@ final class ComposerNSTextView: NSTextView {
     var onCommandReturn: (() -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.contains(.command), event.keyCode == 36 || event.keyCode == 76 {
+        if window?.firstResponder === self, !hasMarkedText(),
+           event.modifierFlags.contains(.command), event.keyCode == 36 || event.keyCode == 76 {
             onCommandReturn?()
             return true
         }

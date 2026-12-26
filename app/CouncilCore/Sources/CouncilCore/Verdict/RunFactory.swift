@@ -19,7 +19,7 @@ public struct RunFactory: Sendable {
             switch self {
             case .unknownMember(let n): return "\(n) is not in council.toml."
             case .tooFewMembers: return "A council needs at least two members."
-            case .notHostable(let n): return "\(n) cannot run in the app: only Claude Code, Codex and pi members can."
+            case .notHostable(let n): return "\(n) cannot run in the app: this backend has no terminal."
             case .emptyQuestion: return "The question is empty."
             case .attachmentUnreadable(let f, let why): return "Cannot read attachment \(f): \(why)"
             case .directoryExists(let u): return "A run already exists at \(u.lastPathComponent)."

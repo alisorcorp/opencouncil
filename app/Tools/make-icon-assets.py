@@ -10,6 +10,7 @@ import json, pathlib, re, shutil, sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "Icons"
 DST = ROOT / "Council" / "Icons.xcassets"
+LOGO = SRC / "logo-2027.svg"
 
 def main() -> int:
     files = sorted(SRC.rglob("*.svg"), key=lambda p: (re.sub(r"-\d+$", "", p.stem), int(re.search(r"(\d+)$", p.stem).group(1)) if re.search(r"(\d+)$", p.stem) else 0))
@@ -22,6 +23,8 @@ def main() -> int:
     seen: dict[str, int] = {}
     mapping = []
     for f in files:
+        if f == LOGO:
+            continue
         base = re.sub(r"-\d+$", "", f.stem)
         seen[base] = seen.get(base, 0) + 1
         name = base if seen[base] == 1 else f"{base}-{seen[base]}"
@@ -46,37 +49,31 @@ def main() -> int:
             "info": {"author": "xcode", "version": 1},
         }, indent=2))
         mapping.append((name, str(f.relative_to(SRC))))
-    # The wordmark: a 2x PNG in Icons/, white on transparency. The dark-appearance slot keeps it white; the
-    # light one is generated with the letterforms recoloured to the canvas so the orange bars survive.
-    logo = SRC / "opencouncil-logo.png"
-    if logo.exists():
-        iset = DST / "opencouncil-logo.imageset"
-        iset.mkdir()
-        shutil.copy(logo, iset / "opencouncil-logo-dark@2x.png")
-        try:
-            from PIL import Image
-            im = Image.open(logo).convert("RGBA")
-            px = im.load()
-            for y in range(im.height):
-                for x in range(im.width):
-                    r, g, b, a = px[x, y]
-                    if a and r > 200 and g > 200 and b > 200:
-                        px[x, y] = (11, 11, 15, a)
-            im.save(iset / "opencouncil-logo-light@2x.png")
-            light = [{"filename": "opencouncil-logo-light@2x.png", "idiom": "universal", "scale": "2x"}]
-        except ImportError:
-            light = [{"filename": "opencouncil-logo-dark@2x.png", "idiom": "universal", "scale": "2x"}]
-        dark = [{"appearances": [{"appearance": "luminosity", "value": "dark"}],
-                 "filename": "opencouncil-logo-dark@2x.png", "idiom": "universal", "scale": "2x"}]
-        (iset / "Contents.json").write_text(json.dumps({
-            "images": light + dark,
-            "info": {"author": "xcode", "version": 1},
-        }, indent=2))
-        mapping.append(("opencouncil-logo", logo.name))
+    # Preserve the designer's paths. Asset Catalog's SVG renderer needs the fills
+    # on the shapes themselves. Use the same gold in both modes and darken the letters on light.
+    iset = DST / "opencouncil-logo.imageset"
+    iset.mkdir()
+    svg = LOGO.read_text()
+    colours = dict(re.findall(r"\.([\w-]+)\s*\{\s*fill:\s*(#[\da-fA-F]+);", svg))
+    svg = re.sub(r"(?m)^[ \t]*<defs>.*?</defs>[ \t]*\n?", "", svg, flags=re.S)
+    svg = re.sub(r'class="([\w-]+)"', lambda m: f'fill="{colours[m[1]]}"', svg)
+    (iset / "council-dark.svg").write_text(svg)
+    light = svg.replace('fill="#fff"', 'fill="#101011"')
+    (iset / "council-light.svg").write_text(light)
+    (iset / "Contents.json").write_text(json.dumps({
+        "images": [
+            {"filename": "council-light.svg", "idiom": "universal"},
+            {"appearances": [{"appearance": "luminosity", "value": "dark"}],
+             "filename": "council-dark.svg", "idiom": "universal"},
+        ],
+        "info": {"author": "xcode", "version": 1},
+        "properties": {"preserves-vector-representation": True, "template-rendering-intent": "original"},
+    }, indent=2))
+    mapping.append(("opencouncil-logo", LOGO.name))
 
     # Brand colours. AccentColor is what AppKit tints system controls with, so it has to live in the catalog
     # (project.yml points ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME at it); the rest of the palette lives
-    # in Palette.swift. Periwinkle #7678ED on light, lifted a little on the near-black canvas.
+    # in Palette.swift. Deep teal on light, the wordmark’s mint on charcoal.
     def color_set(name: str, light: str, dark: str) -> None:
         def components(hex_value: str) -> dict:
             return {"alpha": "1.000", "blue": f"0x{hex_value[4:6]}", "green": f"0x{hex_value[2:4]}", "red": f"0x{hex_value[0:2]}"}
@@ -92,7 +89,7 @@ def main() -> int:
         }, indent=2))
         mapping.append((name, f"#{light} / #{dark}"))
 
-    color_set("AccentColor", "6062D8", "7678ED")
+    color_set("AccentColor", "007267", "52DAC7")
 
     for name, src in mapping:
         print(f"{name:40s} {src}")

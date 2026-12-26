@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import CouncilCore
 
 /// A live chat: one `TerminalHost` per launchable member, the `events.jsonl` tail, the bus tail, and the two
@@ -16,6 +17,8 @@ final class SessionRuntime {
     let id: String
     let directory: URL
     let config: ChatConfig
+    let checks: CheckBook
+    private let branchOrigin: BranchOrigin?
     /// Members in config order that can run in the app (terminal backends with a launch spec).
     let members: [String]
     private(set) var hosts: [String: TerminalHost] = [:]
@@ -28,17 +31,21 @@ final class SessionRuntime {
     /// Every normalised event, in file order; used by diagnostics and the drive harness.
     var onEvent: (@MainActor (_ member: String, _ raw: RawEvent, _ events: [MemberEvent]) -> Void)?
     var onExit: (@MainActor (_ member: String, _ status: Int32?) -> Void)?
+    /// All terminals exited cleanly, with no Retry card left to act on.
+    var onFinished: (@MainActor () -> Void)?
     /// A member posted. `isHello` marks its answer to the briefing, which is not worth telling anyone about.
     var onPost: (@MainActor (_ member: String, _ text: String, _ isHello: Bool) -> Void)?
     /// A member started needing the user: a dialog in the way, or an error it cannot get past on its own.
     var onAttention: (@MainActor (_ member: String, _ state: MemberState) -> Void)?
-    /// Posts seen per member, so the first one (the hello) can be told apart from an answer.
-    private var postsSeen: [String: Int] = [:]
+    /// A restart always sends a fresh briefing, so interrupted briefings never need a second paste.
+    private static let briefingPrefix = "briefing-"
     /// Members whose card has already been announced, so one dialog raises one notification.
     private var announced: Set<String> = []
 
     private var eventTail: EventTail?
     private var busTail: BusTail?
+    /// The lock and both tail callbacks belong to this particular start, even if the same runtime is reused.
+    private var runID: UUID?
     /// Per-member state machine: acknowledgement retries, timeouts, outcomes (pure; see `MemberSupervisor`).
     private var supervisor: MemberSupervisor
     /// `deliveries.jsonl`: what was handed to whom, and how it ended.
@@ -69,10 +76,12 @@ final class SessionRuntime {
     /// A resume that dies inside this window never really started: fall back to a fresh launch.
     static let resumeFailureWindow: TimeInterval = 25
 
-    init(id: String, directory: URL, config: ChatConfig) {
+    init(id: String, directory: URL, config: ChatConfig, checks: CheckBook? = nil) {
         self.id = id
         self.directory = directory
         self.config = config
+        self.checks = checks ?? CheckBook(directory: directory)
+        self.branchOrigin = BranchOrigin.load(from: directory)
         self.members = config.order.filter { name in
             config.members[name].flatMap { MemberLaunchSpec(name: name, member: $0) } != nil
         }
@@ -94,10 +103,14 @@ final class SessionRuntime {
     /// Launches every launchable member. A member whose tool is missing gets a problem instead of a host.
     /// `only` restricts the launch to some members (diagnostics); nil launches every launchable member.
     func start(environment: MemberLaunchEnvironment, resume: Bool = false, only: Set<String>? = nil) {
-        guard hosts.isEmpty else { return }
+        guard runID == nil else { return }
         let now = Date()
         startedAt = now
         problems = []
+        if let writer = config.writer, !members.contains(writer) || members.count < 2 || Set(members).count != members.count {
+            problems.append(Problem(member: "*", message: "This chat needs one valid writer and distinct reviewers."))
+            return
+        }
         let cwd = self.cwd
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: cwd.path, isDirectory: &isDir), isDir.boolValue else {
@@ -110,18 +123,27 @@ final class SessionRuntime {
             problems.append(Problem(member: "*", message: error.localizedDescription))
             return
         }
+        let runID = UUID()
+        self.runID = runID
         launchEnvironment = environment
         resuming = resume
         if resume {
             postNote("chat resumed \(MessageTime.format(now)) · members: \(members.joined(separator: ", "))")
         }
-        reportInterruptedDeliveries(now: now)
-        startEventTail(since: now)
-        startBusTail()
+        do {
+            let bus = try startBusTail(runID: runID)
+            try startEventTail(runID: runID, bus: bus)
+        } catch {
+            problems.append(Problem(member: "*", message: "Could not watch this chat: \(error.localizedDescription)"))
+            stop()
+            return
+        }
         for name in members where only?.contains(name) ?? true {
             launch(name, environment: environment, cwd: cwd, resume: resume)
         }
-        appState.live = !hosts.isEmpty
+        guard isRunning else { stop(); return }
+        reportInterruptedDeliveries(now: now)
+        appState.live = true
         saveState()
         startTicker()
     }
@@ -133,7 +155,7 @@ final class SessionRuntime {
             var ctx = LaunchContext(sessionDir: directory, cwd: cwd, baseEnvironment: environment.baseEnvironment,
                                     tools: environment.tools, piExtension: environment.piExtension,
                                     effort: config.effort,
-                                    resumeSessionId: resume ? appState.sessionIds[name] : nil)
+                                    resumeSessionId: resume ? appState.sessionIds[name] : nil, writer: config.writer)
             if spec.backend == .claude {
                 ctx.claudeSettingsFile = try HookConfig.writeClaudeSettings(
                     sessionDir: directory, member: name, councilExecutable: environment.tools.councilCommand)
@@ -146,14 +168,19 @@ final class SessionRuntime {
             let plan = try LaunchPlanner.plan(member: spec, context: ctx)
             let host = TerminalHost(member: name)
             host.onExit = { [weak self] host, status in self?.hostExited(host, status: status) }
+            // Drain the old terminal's hooks before marking the new launch, without dropping the
+            // other members' events. Their callbacks may already be waiting on the main queue.
+            if launchedAt[name] != nil { eventTail?.pollSync() }
+            let now = Date()
             hosts[name] = host
-            supervisor.launched(name, now: Date())
+            supervisor.launched(name, now: now)
             statuses[name] = .starting
-            launchedAt[name] = Date()
-            host.launch(plan)
+            launchedAt[name] = now
+            announced.remove(name)
             awaitingBriefing.insert(name)
             if plan.isResume { resumeAttempt.insert(name) } else { resumeAttempt.remove(name) }
             if let sid = plan.sessionId { appState.sessionIds[name] = sid }
+            host.launch(plan)
         } catch {
             problems.append(Problem(member: name, message: error.localizedDescription))
             statuses[name] = .error
@@ -167,7 +194,7 @@ final class SessionRuntime {
         // it never acknowledged, no sign of life at all. Retry on those cards has to replace the terminal, not
         // decline because something is still running inside it.
         let gaveUp = supervisor.state(of: member).hasGivenUp
-        guard members.contains(member), gaveUp || hosts[member]?.isRunning != true else { return }
+        guard runID != nil, members.contains(member), gaveUp || hosts[member]?.isRunning != true else { return }
         if let old = hosts[member] { old.onExit = nil; old.stop() }
         hosts[member] = nil
         unlock(member)
@@ -180,19 +207,23 @@ final class SessionRuntime {
             interrupted[member] = dropped
         }
         launch(member, environment: environment, cwd: cwd, resume: resume && appState.sessionIds[member] != nil)
+        appState.live = isRunning
         saveState()
     }
 
     /// The question a member gave up on, for Retry to ask again. Only its most recent delivery counts —
     /// anything older was either answered or already superseded by what came after it.
     private func lastFailedDelivery(for member: String) -> Delivery? {
-        guard let last = ledger.all(for: member).last, last.outcome == .failed,
+        guard let last = ledger.all(for: member).last, !CrossCheck.Turn.isCheck(last.id),
+              !last.id.hasPrefix(Self.briefingPrefix), last.outcome == .failed,
               last.text?.isEmpty == false else { return nil }
         return last
     }
 
     /// Points this chat at a different project folder, for when the original moved or was deleted.
     func setProjectFolder(_ url: URL) {
+        // Reviewer permissions belong to the folder each terminal launched in.
+        if config.writer != nil, cwd != url { stop() }
         appState.cwdOverride = url.path
         saveState()
         problems.removeAll { $0.member == "*" }
@@ -200,6 +231,9 @@ final class SessionRuntime {
 
     /// Terminates every member and stops tailing events.
     func stop() {
+        // In particular, a refused start must not clear some other runtime's state or lock.
+        guard runID != nil else { return }
+        runID = nil
         ticker?.cancel()
         ticker = nil
         screens.forgetAll()
@@ -210,13 +244,20 @@ final class SessionRuntime {
         busTail?.stop()
         busTail = nil
         awaitingBriefing = []
+        launchEnvironment = nil
+        resumeAttempt = []
+        interrupted = [:]
         hosts = [:]
         lockedMembers = []
         // Whatever was in flight did not finish; say so on the bus rather than leaving it open for ever.
         performSupervisor(members.flatMap { supervisor.exited($0, status: 0, now: Date()) })
         for m in config.order { statuses[m] = .notRunning }
-        appState.live = false
-        saveState()
+        if !launchedAt.isEmpty {
+            appState.live = false
+            saveState()
+            launchedAt = [:]
+        }
+        checks.interrupt()
         lock.release()
     }
 
@@ -224,8 +265,9 @@ final class SessionRuntime {
     /// reports the prompt. The supervisor decides when to paste again and when to give up, so nothing here
     /// schedules a timeout of its own.
     func deliver(_ text: String, to recipients: [String]) async {
-        for name in recipients {
-            guard let host = hosts[name], host.isRunning else { continue }
+        for host in recipients.compactMap({ hosts[$0] }) {
+            let name = host.member
+            guard hosts[name] === host, host.isRunning else { continue }
             host.inputLocked = true
             lockedMembers.insert(name)
             await host.paste(text)
@@ -246,43 +288,74 @@ final class SessionRuntime {
 
     /// Posts the user's message to the bus. The tail picks it up like any other post, so the CLI and the app
     /// route identically and the transcript stays in step.
-    func post(_ text: String, as sender: String = Message.userSender) throws {
-        try Bus(directory: directory).append(sender: sender, text: text, members: config.order)
+    func post(_ text: String, as sender: String = Message.userSender, routingText: String? = nil) throws {
+        try Bus(directory: directory).append(sender: sender, text: text, members: config.order, routingText: routingText)
         busTail?.poll()
     }
 
-    /// Follows `chat.jsonl` for the router. The view model tails it separately for display; both are cheap and
-    /// keeping them apart means routing survives the detail pane being closed.
-    private func startBusTail() {
-        messages = (try? Bus(directory: directory).readAll()) ?? []
-        router = ChatRouter(members: members, budget: appState.budget ?? config.budget ?? 20, history: messages)
-        router.muted = Set(appState.muted)
-        let tail = BusTail(bus: Bus(directory: directory)) { [weak self] _ in
-            Task { @MainActor in self?.received() }
+    /// The first batch is history. Establish that boundary before start() returns, so a message sent
+    /// immediately by the composer cannot slip between a whole-file read and opening the watcher.
+    private func startBusTail(runID: UUID) throws -> BusTail {
+        let initial = Mutex<[Message]?>(nil)
+        let tail = BusTail(bus: Bus(directory: directory)) { [weak self] batch, replay in
+            if replay, initial.withLock({ history in
+                guard history == nil else { return false }
+                history = batch
+                return true
+            }) { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.runID == runID else { return }
+                self.received(batch, replay: replay)
+            }
         }
-        tail.start(replayExisting: false)
         busTail = tail
+        tail.start(replayExisting: true)
+        tail.pollSync()
+        guard let history = initial.withLock({ value in
+            defer { value = [] }  // release the history and keep forwarding later replays
+            return value
+        }) else { throw CocoaError(.fileReadUnknown) }
+        seedRouter(history)
+        return tail
     }
 
-    /// Takes whatever the log has gained since the last look. Called by the tail, and directly before a turn is
-    /// judged: a member's post and the `Stop` hook that follows it arrive on different channels, and without a
-    /// read here the turn could be called "nothing to add" while its own answer sits unread in the file.
-    ///
-    /// New messages are taken by **position**, never by id. A message id is a nanosecond timestamp, and two
-    /// members posting in the same instant get the same one — matching on ids silently drops one of the two
-    /// replies. chat.py counts as well, for the same reason.
-    private func received() {
-        let all = (try? Bus(directory: directory).readAll()) ?? []
-        guard all.count > messages.count else { return }
-        let fresh = Array(all[messages.count...])
-        messages = all
-        for m in fresh where !m.isNote && !m.isFromUser && !m.isFromSystem {
-            supervisor.posted(member: m.sender, messageId: m.id, now: Date())
-            let seen = postsSeen[m.sender, default: 0]
-            postsSeen[m.sender] = seen + 1
-            onPost?(m.sender, m.text, seen == 0)
+    private func seedRouter(_ history: [Message]) {
+        messages = history
+        router = ChatRouter(members: members, budget: appState.budget ?? config.budget ?? 20, history: messages)
+        router.directReplyMembers = Set(members.filter { config.members[$0]?.backend == "dsh" })
+        router.muted = Set(appState.muted)
+    }
+
+    /// Append batches use file order, so even posts with identical timestamps stay distinct. Only a
+    /// replacement or truncation needs a comparison with history. Never re-route old messages on a reset.
+    private func received(_ batch: [Message], replay: Bool) {
+        if replay, !batch.starts(with: messages) {
+            checks.interrupt()
+            seedRouter(batch)
+            return
         }
-        for effect in router.append(fresh) { perform(effect) }
+        let fresh = replay ? Array(batch.dropFirst(messages.count)) : batch
+        guard !fresh.isEmpty else { return }
+        let first = messages.count
+        messages.append(contentsOf: fresh)
+        var contextOnly = IndexSet()
+        var hasNewGreetings = false
+        for (offset, m) in fresh.enumerated() where !m.isNote && !m.isFromUser && !m.isFromSystem {
+            let greeting = supervisor.deliveryID(for: m.sender)?.hasPrefix(Self.briefingPrefix) == true
+            if greeting || checks.observe(m, index: first + offset) {
+                contextOnly.insert(offset)
+            }
+            // An attributed transport failure is a post, but never a quotation or evidence.
+            supervisor.posted(member: m.sender, messageId: m.id, now: Date(), appendedAfterDelivery: true)
+            guard m.isContent else { continue }
+            if greeting {
+                appState.greetings.insert(ChatAnchor(index: first + offset, message: m))
+                hasNewGreetings = true
+            }
+            onPost?(m.sender, m.text, greeting)
+        }
+        if hasNewGreetings { saveState() }
+        for effect in router.append(fresh, contextOnly: contextOnly) { perform(effect) }
         try? Transcript.write(config: config, messages: messages, to: directory)
         runRouter()
     }
@@ -297,20 +370,55 @@ final class SessionRuntime {
 
     /// One pass of the delivery loop: brief whoever is newly ready, then hand out whatever the router has due.
     private func runRouter(now: Date = Date()) {
-        for name in members where awaitingBriefing.contains(name) {
+        for name in members where awaitingBriefing.contains(name) && !muted.contains(name) {
             guard supervisor.isReady(name), !lockedMembers.contains(name), hosts[name]?.isRunning == true else { continue }
             awaitingBriefing.remove(name)
             let text = Briefing.briefing(name: name, members: config.order, cwd: cwd.path,
-                                         resumeDirectory: resuming ? directory : nil)
-            send(text, to: name, now: now)
+                                         resumeDirectory: resuming || branchOrigin != nil ? directory : nil,
+                                         directReply: config.members[name]?.backend == "dsh",
+                                         writer: config.writer, branch: branchOrigin)
+            performSupervisor(supervisor.send(text, to: name, upTo: messages.last?.id ?? 0, now: now,
+                                              deliveryID: Self.briefingPrefix + UUID().uuidString))
         }
-        for name in members where interrupted[name] != nil {
+        for name in members where interrupted[name] != nil && !muted.contains(name) {
             guard supervisor.isReady(name), !awaitingBriefing.contains(name), !lockedMembers.contains(name),
                   hosts[name]?.isRunning == true else { continue }
             guard let delivery = interrupted.removeValue(forKey: name), let text = delivery.text else { continue }
             send(Briefing.interruptedNote + text, to: name, now: now)
         }
         for effect in router.tick(now: now, ready: readyForDelivery) { perform(effect) }
+        dispatchChecks(now: now)
+    }
+
+    /// A one-to-one check cannot share a paste with an unrelated user turn. Keep it
+    /// queued until the member has finished the briefing and normal chat deliveries.
+    func request(_ check: CrossCheck) throws {
+        let member = check.recipient
+        guard runID != nil, members.contains(member), hosts[member]?.isRunning == true,
+              !state(of: member).hasGivenUp else { throw CrossCheck.Issue.unavailable }
+        guard !muted.contains(member) else { throw CrossCheck.Issue.muted }
+        _ = try check.prompt(messages: messages, directReply: config.members[member]?.backend == "dsh")
+        try checks.enqueue(check)
+        runRouter()
+    }
+
+    private func dispatchChecks(now: Date) {
+        for check in checks.pending where check.current.status == .queued {
+            let member = check.recipient
+            guard hosts[member]?.isRunning == true, !state(of: member).hasGivenUp, !muted.contains(member) else {
+                checks.fail(check, reason: (muted.contains(member) ? CrossCheck.Issue.muted : .unavailable).localizedDescription)
+                continue
+            }
+            guard !router.hasPendingDelivery(for: member), readyForDelivery.contains(member) else { continue }
+            do {
+                let prompt = try check.prompt(messages: messages, directReply: config.members[member]?.backend == "dsh")
+                checks.begin(check)
+                performSupervisor(supervisor.send(prompt, to: member, upTo: messages.last?.id ?? 0,
+                                                   now: now, deliveryID: check.current.deliveryID))
+            } catch {
+                checks.fail(check, reason: error.localizedDescription)
+            }
+        }
     }
 
     private func perform(_ effect: ChatRouter.Effect) {
@@ -318,9 +426,7 @@ final class SessionRuntime {
         case .deliver(let member, let text):
             send(text, to: member)
         case .note(let text):
-            try? Bus(directory: directory).append(sender: Message.systemSender, text: text,
-                                                 kind: Message.kindNote, members: config.order)
-            busTail?.poll()
+            postNote(text)
         }
     }
 
@@ -381,15 +487,24 @@ final class SessionRuntime {
 
     // MARK: events
 
-    private func startEventTail(since start: Date) {
-        // Replaying the file with a cutoff closes the gap between opening the tail and the first launch:
-        // nothing a member writes in that window is lost, and old runs' events are skipped.
-        let cutoff = start.addingTimeInterval(-1)
+    private func startEventTail(runID: UUID, bus: BusTail) throws {
+        // Watch from EOF before spawning any writer. Even a same-second restart has a precise boundary.
         let tail = EventTail(directory: directory) { [weak self] member, raw, events in
-            if let date = raw.date, date < cutoff { return }
-            Task { @MainActor in self?.handle(member: member, raw: raw, events: events) }
+            let observed = Date()
+            let timestamp = raw.date
+            // A post and its Stop arrive on different queues. Drain new bus lines on the bus queue
+            // before submitting Stop to the same FIFO main queue as those posts.
+            if events.contains(where: \.isTerminalForTurn) { bus.pollSync() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.runID == runID, self.hosts[member]?.isRunning == true,
+                      let launch = self.launchedAt[member], observed >= launch,
+                      !self.supervisor.state(of: member).hasGivenUp else { return }
+                // An older hook may also be written late. CLI timestamps have only second precision.
+                if let timestamp, timestamp < launch.addingTimeInterval(-1) { return }
+                self.handle(member: member, raw: raw, events: events)
+            }
         }
-        tail.start(replayExisting: true)
+        try tail.startFromEnd()
         eventTail = tail
     }
 
@@ -400,7 +515,7 @@ final class SessionRuntime {
 
     private func apply(_ event: MemberEvent, to member: String) {
         if screens.hookSpoke(for: member) { blockedHints[member] = nil }
-        if case .turnEnded = event { received() }     // its own answer may still be unread
+        if case .started = event { resumeAttempt.remove(member) }
         // Codex and kimi report the id they chose; Claude Code and pi echo the pre-assigned one. An empty id
         // is not one of them: written down, it would come back as a resume that no CLI can honour.
         if case .started(let sessionId, _) = event, let sid = sessionId, !sid.isEmpty,
@@ -413,14 +528,17 @@ final class SessionRuntime {
 
     private func hostExited(_ host: TerminalHost, status: Int32?) {
         let member = host.member
+        guard hosts[member] === host else { return }
         unlock(member)
         awaitingBriefing.remove(member)
         performSupervisor(supervisor.exited(member, status: status, now: Date()))
         onExit?(member, status)
+        guard hosts[member] === host else { return }
         if resumeFailed(member) { return }
         if !isRunning {
             appState.live = false
             saveState()
+            if attention.isEmpty { onFinished?() }
         }
     }
 
@@ -431,7 +549,15 @@ final class SessionRuntime {
         for effect in effects {
             switch effect {
             case .paste(let member, let text):
-                Task { await deliver(text, to: [member]) }
+                // Claim the current terminal now. A queued paste must never lock or type into a
+                // replacement terminal after Retry, or re-lock one the submit hook already freed.
+                guard let host = hosts[member], host.isRunning else { continue }
+                host.inputLocked = true
+                lockedMembers.insert(member)
+                Task { [weak self, weak host] in
+                    guard let host, self?.hosts[member] === host, host.inputLocked, host.isRunning else { return }
+                    await host.paste(text)
+                }
             case .unlock(let member):
                 unlock(member)
             case .note(let text):
@@ -441,6 +567,7 @@ final class SessionRuntime {
             case .attempt(let id, let attempts):
                 try? ledger.attempt(id: id, attempts: attempts)
             case .close(let id, let outcome, let postId):
+                checks.finish(deliveryID: id, outcome: outcome, postID: postId)
                 try? ledger.close(id: id, outcome: outcome, postId: postId, at: MessageTime.format(Date()))
             case .finished(let member):
                 router.memberFinished(member)
@@ -457,7 +584,7 @@ final class SessionRuntime {
             let state = supervisor.state(of: member)
             let status: AgentStatus
             switch state {
-            case .notRunning: status = .notRunning
+            case .notRunning: status = problems.contains { $0.member == member } ? .error : .notRunning
             case .starting: status = .starting
             case .blockedBeforeStart, .blocked: status = .blocked
             case .ready: status = .ready
@@ -483,6 +610,9 @@ final class SessionRuntime {
     var attention: [(member: String, state: MemberState)] {
         members.compactMap { m in
             let s = supervisor.state(of: m)
+            if let problem = problems.first(where: { $0.member == m }) {
+                return (m, .error(reason: problem.message))
+            }
             return s.needsAttention ? (m, s) : nil
         }
     }
@@ -492,8 +622,8 @@ final class SessionRuntime {
     func hasDeliveryInFlight(for member: String) -> Bool { supervisor.hasDeliveryInFlight(for: member) }
 
     private func postNote(_ text: String) {
-        try? Bus(directory: directory).append(sender: Message.systemSender, text: text,
-                                              kind: Message.kindNote, members: config.order)
+        _ = try? Bus(directory: directory).append(sender: Message.systemSender, text: text,
+                                                  kind: Message.kindNote, members: config.order)
         busTail?.poll()
     }
 
@@ -502,7 +632,8 @@ final class SessionRuntime {
     /// R14 does not stop applying because the app was quit.
     private func reportInterruptedDeliveries(now: Date) {
         guard let orphans = try? ledger.closeOrphans(at: MessageTime.format(now)), !orphans.isEmpty else { return }
-        for delivery in orphans where members.contains(delivery.member) {
+        for delivery in orphans where members.contains(delivery.member) && !CrossCheck.Turn.isCheck(delivery.id)
+            && !delivery.id.hasPrefix(Self.briefingPrefix) {
             if delivery.text != nil {
                 interrupted[delivery.member] = delivery      // the most recent one wins
             } else {
@@ -510,7 +641,8 @@ final class SessionRuntime {
             }
         }
         for member in members where interrupted[member] != nil {
-            postNote("\(member) was mid-reply when the chat last closed; it will be asked again")
+            let when = muted.contains(member) ? " when unmuted" : ""
+            postNote("\(member) was mid-reply when the chat last closed; it will be asked again\(when)")
         }
     }
 
@@ -538,6 +670,7 @@ final class SessionRuntime {
             appState = try SessionAppState.update(in: directory) {
                 $0.sessionIds = appState.sessionIds
                 $0.live = appState.live
+                $0.greetings = appState.greetings
                 $0.muted = appState.muted
                 $0.budget = appState.budget
                 $0.cwdOverride = appState.cwdOverride
@@ -549,13 +682,9 @@ final class SessionRuntime {
 }
 
 extension RawEvent {
-    /// `ts` as written by `council event` (local time, seconds) or by the pi extension (ISO 8601).
+    /// `council event` writes local seconds. The pi and DSH adapters include an ISO time zone.
     var date: Date? {
-        if let d = MessageTime.parse(ts) { return d }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: ts) { return d }
-        iso.formatOptions = [.withInternetDateTime]
-        return iso.date(from: ts)
+        if ts.utf8.count == 19 { return MessageTime.parse(ts) }
+        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: ts.contains(".")).parse(ts)
     }
 }

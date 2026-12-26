@@ -17,7 +17,7 @@ struct WithAttachments<Content: View>: View {
   @Environment(\.emojiAttachmentLoader) private var emojiAttachmentLoader
   @Environment(\.colorEnvironment) private var colorEnvironment
 
-  @State private var model = Model()
+  @State private var model = AttachmentResolution.Model()
 
   private let attributedString: AttributedString
   private let content: (AttributedString) -> Content
@@ -43,7 +43,9 @@ struct WithAttachments<Content: View>: View {
   }
 }
 
-extension WithAttachments {
+// The resolver depends on the attributed string, independently of the view's
+// generic content and its actor isolation.
+private enum AttachmentResolution {
   @MainActor @Observable final class Model {
     var resolvedAttributedString: AttributedString?
 
@@ -53,6 +55,7 @@ extension WithAttachments {
       emojiAttachmentLoader: any AttachmentLoader,
       environment: ColorEnvironmentValues
     ) async {
+      if resolvedAttributedString != nil { resolvedAttributedString = nil }
       guard attributedString.containsValues(for: [\.imageURL, \.textual.emojiURL]) else {
         return
       }
@@ -93,6 +96,7 @@ extension WithAttachments {
         }
       }
 
+      guard !Task.isCancelled else { return }
       resolveAttachmentsFinished(
         attributedString: attributedString,
         attachments: Array(zip(ranges, attachments))

@@ -12,9 +12,7 @@ struct CouncilLinks: ViewModifier {
     @State private var problem: String?
 
     func body(content: Content) -> some View {
-        let open: @MainActor @Sendable (URL) -> OpenURLAction.Result = { url in
-            LinkOpener.open(url, relativeTo: folder) { problem = $0 }
-        }
+        let open = CouncilLinkAction(folder: folder, issue: $problem)
         content
             // Text that does not install its own handler (the verdict) inherits this one…
             .environment(\.openURL, OpenURLAction { open($0) })
@@ -34,8 +32,18 @@ extension View {
     func councilLinks(folder: URL?) -> some View { modifier(CouncilLinks(folder: folder)) }
 }
 
+struct CouncilLinkAction {
+    let folder: URL?
+    let issue: Binding<String?>
+
+    @MainActor
+    func callAsFunction(_ url: URL) -> OpenURLAction.Result {
+        LinkOpener.open(url, relativeTo: folder) { issue.wrappedValue = $0 }
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var councilOpenLink: (@MainActor @Sendable (URL) -> OpenURLAction.Result)? = nil
+    @Entry var councilOpenLink: CouncilLinkAction?
 }
 
 @MainActor

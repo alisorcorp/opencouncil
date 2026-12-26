@@ -48,6 +48,9 @@ final class LiveSessions {
     static let cap = 3
     let launchEnvironment: MemberLaunchEnvironment
     private(set) var runtimes: [String: SessionRuntime] = [:]
+    // A stopped chat may still be open in several windows. All of them must see
+    // the same evidence, including during the next stop/start cycle.
+    @ObservationIgnored private let books = NSMapTable<NSString, CheckBook>.strongToWeakObjects()
     /// Verdict runs with members answering right now. They hold a slot under the same cap: a run is three or
     /// four terminals, exactly like a chat.
     private(set) var verdicts: [String: VerdictRuntime] = [:]
@@ -61,6 +64,13 @@ final class LiveSessions {
     }
 
     func runtime(for id: String) -> SessionRuntime? { runtimes[id] }
+    func checkBook(for directory: URL) -> CheckBook {
+        let key = directory.standardizedFileURL.path as NSString
+        if let book = books.object(forKey: key) { return book }
+        let book = CheckBook(directory: directory)
+        books.setObject(book, forKey: key)
+        return book
+    }
     func verdict(for id: String) -> VerdictRuntime? { verdicts[id] }
     var count: Int { runtimes.count + verdicts.count }
     var isAtCap: Bool { count >= Self.cap }
@@ -78,7 +88,8 @@ final class LiveSessions {
         if let existing = runtimes[summary.id] { return existing }
         guard summary.kind == .chat else { throw StartError.notAChat }
         guard count < Self.cap else { throw StartError.capReached(count) }
-        let rt = SessionRuntime(id: summary.id, directory: summary.directory, config: config)
+        let rt = SessionRuntime(id: summary.id, directory: summary.directory, config: config,
+                                checks: checkBook(for: summary.directory))
         let title = config.title ?? summary.displayTitle
         rt.onPost = { [weak self] member, text, isHello in
             let label = config.members[member]?.label ?? member
@@ -89,6 +100,13 @@ final class LiveSessions {
             let label = config.members[member]?.label ?? member
             self?.onNotice?(.attention(session: summary.id, title: "\(label) needs you · \(title)",
                                        body: state.reason ?? "waiting in its terminal"))
+        }
+        // Quitting the last terminal is also a stop. Keep failed chats registered while their
+        // Retry card is actionable, and ignore callbacks from an earlier run of the same chat.
+        rt.onFinished = { [weak self, weak rt] in
+            guard let self, let rt, self.runtimes[summary.id] === rt else { return }
+            self.runtimes[summary.id] = nil
+            rt.stop()
         }
         rt.start(environment: launchEnvironment, resume: resume)
         // A session that could not launch anything (locked by the CLI, missing folder) must not be registered:

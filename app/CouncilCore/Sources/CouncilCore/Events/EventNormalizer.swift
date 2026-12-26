@@ -5,7 +5,7 @@ import Foundation
 public enum EventNormalizer {
     public static func normalize(_ raw: RawEvent) -> [MemberEvent] {
         switch raw.backend {
-        case "claude": return claude(raw)
+        case "claude", "dsh": return claude(raw)
         case "codex": return codex(raw)
         case "pi": return pi(raw)
         // Kimi Code emits the Claude Code hook contract almost unchanged — `hook_event_name`, `session_id`,

@@ -7,10 +7,10 @@ The upstream MIT license is preserved in `LICENSE` and bundled with Council in
 
 This directory contains the upstream `Sources` tree. The package manifest omits
 the upstream test target and its snapshot-testing dependency; runtime dependencies
-and compiler settings are unchanged. Council's rendering regression test lives in
-`Council/Tests/TextSelectionRenderingTests.swift`.
+and compiler settings are unchanged. Council's regression tests live in
+`Council/Tests/TextSelectionRenderingTests.swift` and `Council/Tests/MessageSelectionTests.swift`.
 
-Three source files differ from that revision:
+Seven source files differ from that revision.
 
 - `TextSelectionBackground.swift`: read the selection model outside the geometry
   callback and pass it explicitly to the highlight view. Omit the geometry reader
@@ -20,6 +20,16 @@ Three source files differ from that revision:
   callbacks during layout. Selection remains enabled in Council.
 - `AttachmentOverlay.swift`: omit attachment geometry when the attachment set is
   empty. Ordinary prose needs no attachment canvas or anchor conversion.
+- `AppKitTextInteractionOverlay.swift`: expose optional macOS selection callbacks
+  through the environment for the message toolbar and native context menu.
+- `NSTextInteractionView.swift`: report completed gestures from AppKit, without
+  observing layout changes or touching the clipboard. Open links on release so
+  dragging from a link selects text. Keep the native Copy and Share actions.
+- `TextSelectionInteraction.swift` delivers the current text layout on the main run
+  loop after measurement. Replacing the subscription cancels provisional layouts
+  that SwiftUI can produce within one frame while resizing.
+- `WithAttachments.swift` keeps attachment state independent of the generic view.
+  Changing the message clears prior results and discards cancelled loads.
 
 The first two changes address paths identified in upstream
 [issue 26](https://github.com/gonzalezreal/textual/issues/26) and
@@ -29,5 +39,6 @@ does not prove that this patch eliminates the intermittent stall.
 
 The local package makes the patch reproducible in clean builds; editing a SwiftPM
 checkout in DerivedData would lose it on the next dependency resolution. Replace
-this directory with an upstream version once the relevant fix is released and
+the layout changes with an upstream version once the relevant fix is released and
 verified against Council's rendering test and `--render-replay ... --stress`.
+Retain the two selection-action hooks until upstream offers an equivalent API.

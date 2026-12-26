@@ -14,6 +14,7 @@
     var model: TextSelectionModel
     var exclusionRects: [CGRect]
     var openURL: OpenURLAction
+    var selectionActions: TextualSelectionActions?
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
@@ -21,6 +22,7 @@
 
     private var dragStart: TextPosition?
     private var selectionAnchor: TextPosition?
+    private var pressedLink: URL?
 
     init(
       model: TextSelectionModel,
@@ -55,14 +57,13 @@
     override func mouseDown(with event: NSEvent) {
       window?.makeFirstResponder(self)
       let location = convert(event.locationInWindow, from: nil)
+      pressedLink = nil
 
       switch event.clickCount {
       case 1:
-        if let url = model.url(for: location) {
-          openURL(url)
-        } else {
-          resetSelection()
-        }
+        resetSelection()
+        // Wait for release so a selection can also start on a link.
+        pressedLink = model.url(for: location)
         dragStart = model.closestPosition(to: location)
       case 2:
         if let position = model.closestPosition(to: location) {
@@ -91,14 +92,21 @@
       }
 
       model.selectedRange = TextRange(from: dragStart, to: currentPosition)
+      if dragStart != currentPosition { pressedLink = nil }
       autoscroll(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
       dragStart = nil
+      if let link = pressedLink, model.url(for: convert(event.locationInWindow, from: nil)) == link {
+        openURL(link)
+      }
+      pressedLink = nil
+      selectionActions?.changed(selection(showAnchor: true))
     }
 
     override func rightMouseDown(with event: NSEvent) {
+      window?.makeFirstResponder(self)
       let location = convert(event.locationInWindow, from: nil)
       updateSelectionForContextMenu(at: location)
 
@@ -114,10 +122,27 @@
 
     override func selectAll(_ sender: Any?) {
       model.selectedRange = TextRange(start: model.startPosition, end: model.endPosition)
+      selectionActions?.changed(selection(showAnchor: true))
     }
 
     override func keyDown(with event: NSEvent) {
       interpretKeyEvents([event])
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+      resetSelection()
+    }
+
+    override func resignFirstResponder() -> Bool {
+      let resigned = super.resignFirstResponder()
+      if resigned, selectionActions != nil, model.selectedRange != nil {
+        // Focus can leave while SwiftUI is removing a row. Keep that pass read-only.
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.window?.firstResponder !== self else { return }
+          self.resetSelection()
+        }
+      }
+      return resigned
     }
 
     override func moveRightAndModifySelection(_ sender: Any?) {
@@ -184,10 +209,16 @@
 
     private func makeContextMenu() -> NSMenu {
       let contextMenu = NSMenu()
+      if let selectionActions {
+        let selected = selection(showAnchor: false)
+        selectionActions.changed(selected)
+        selectionActions.menu(contextMenu, selected)
+      }
 
       guard let selectedRange = model.selectedRange, !selectedRange.isCollapsed else {
         return contextMenu
       }
+      if !contextMenu.items.isEmpty { contextMenu.addItem(.separator()) }
 
       // Get the localized title for the share action
       let sharingPicker = NSSharingServicePicker(items: [])
@@ -250,11 +281,35 @@
       // scroll to make the new position visible
       let caretRect = model.caretRect(for: newPosition)
       scrollToVisible(caretRect)
+      selectionActions?.changed(selection(showAnchor: true))
     }
 
-    private func resetSelection() {
+    // Only extract text at the end of a user gesture. In particular, do not observe
+    // the model during layout reconciliation or rebuild menus on every drag event.
+    private func selection(showAnchor: Bool) -> TextualSelection? {
+      guard let range = model.selectedRange, !range.isCollapsed else { return nil }
+      // A word inside a list item mustn't gain a bullet. For selections spanning
+      // blocks, use the Copy formatter to preserve paragraph breaks.
+      let content = model.attributedText(in: range)
+      let rendered = range.start.indexPath.layout == range.end.indexPath.layout
+        ? content.string : Formatter(content).plainText()
+      let text = rendered.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !text.isEmpty else { return nil }
+      var anchor: CGRect?
+      if showAnchor {
+        let first = model.firstRect(for: range).intersection(visibleRect)
+        // At a block boundary the first line can contain just the trailing caret.
+        anchor = first.isEmpty
+          ? model.selectionRects(for: range).first { $0.rect.intersects(visibleRect) }?.rect
+          : first
+      }
+      return TextualSelection(text: text, anchor: anchor, source: self)
+    }
+
+    func resetSelection() {
       model.selectedRange = nil
       selectionAnchor = nil
+      selectionActions?.changed(nil)
     }
 
     @objc private func share(_ sender: Any?) {

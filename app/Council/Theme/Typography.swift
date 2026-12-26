@@ -1,32 +1,19 @@
 import SwiftUI
 import AppKit
 
-/// Figtree is the app's only typeface. It ships in `Resources/Fonts` (SIL OFL 1.1, licence beside it) and is
-/// registered by `ATSApplicationFontsPath`, so nothing needs installing. Every text style in the app comes from
-/// here rather than from SwiftUI's defaults; the sizes follow macOS's own scale so the switch did not reflow the
-/// UI. The one exception is the terminal and fenced code, which have to stay monospaced.
+/// Golos Text ships in `Resources/Fonts` with its SIL OFL 1.1 licence.
+/// `ATSApplicationFontsPath` registers it for Council. The terminal and code stay monospaced.
 enum Typography {
-    static let family = "Figtree"
+    static let family = "Golos Text"
 
-    /// Figtree's weight axis runs 300–900.
-    enum Weight {
-        case light, regular, medium, semibold, bold, extraBold, black
+    /// Named weights on the bundled font's `wght` axis.
+    enum Weight: Int, CaseIterable {
+        case regular = 400, medium = 500, semibold = 600, bold = 700, extraBold = 800, black = 900
 
-        var axis: Double {
-            switch self {
-            case .light: return 300
-            case .regular: return 400
-            case .medium: return 500
-            case .semibold: return 600
-            case .bold: return 700
-            case .extraBold: return 800
-            case .black: return 900
-            }
-        }
+        var axis: Double { Double(rawValue) }
 
         var system: Font.Weight {
             switch self {
-            case .light: return .light
             case .regular: return .regular
             case .medium: return .medium
             case .semibold: return .semibold
@@ -71,8 +58,7 @@ enum Typography {
     /// `true` once the bundled font is registered; false in a plain SwiftPM context or if the file is missing.
     static var isAvailable: Bool { NSFont(name: family, size: 12) != nil }
 
-    /// The variable-font instance for a weight. Setting the `wght` axis directly avoids depending on CoreText
-    /// exposing each named instance as its own face (Figtree's default instance is Light, not Regular).
+    /// Set `wght` directly so weights work even when CoreText hides named instances.
     static func nsFont(_ size: CGFloat, _ weight: Weight, tabularFigures: Bool = false) -> NSFont? {
         guard isAvailable else { return nil }
         let key = Key(size: size, axis: weight.axis, tabular: tabularFigures)
@@ -108,7 +94,7 @@ enum Typography {
 }
 
 extension View {
-    /// Figtree at an explicit size, e.g. `.appFont(17, .bold)`.
+    /// Golos Text at an explicit size, e.g. `.appFont(17, .bold)`.
     func appFont(_ size: CGFloat, _ weight: Typography.Weight = .regular) -> some View {
         font(Typography.font(size, weight))
     }

@@ -93,6 +93,42 @@ final class MemberSupervisorTests: XCTestCase {
         XCTAssertEqual(s.state(of: "claude"), .prompted(attempts: 1))
     }
 
+    func testSessionStartAlongsideTheFirstPromptDoesNotCancelTheAcknowledgementTimer() {
+        var s = supervisor()
+        _ = s.apply(.started(sessionId: nil, reason: "settled screen"), to: "codex", now: at(1))
+        _ = s.send("hello", to: "codex", upTo: 1, now: at(2))
+        _ = s.apply(.started(sessionId: "thread", reason: "startup"), to: "codex", now: at(3))
+        XCTAssertFalse(s.isReady("codex"))
+        XCTAssertEqual(pasted(s.tick(now: at(18))), ["hello"])
+    }
+
+    func testStopWithoutPromptSubmitUnlocksTheTerminalForTheNextDelivery() {
+        var s = supervisor()
+        _ = s.apply(.started(sessionId: nil, reason: nil), to: "claude", now: at(1))
+        _ = s.send("answer", to: "claude", upTo: 1, now: at(2))
+        s.posted(member: "claude", messageId: 2, now: at(3))
+        let effects = s.apply(.turnEnded(lastMessage: nil), to: "claude", now: at(4))
+        XCTAssertTrue(effects.contains(.unlock(member: "claude")))
+        XCTAssertEqual(outcomes(effects), [.posted])
+        XCTAssertTrue(s.isReady("claude"))
+    }
+
+    func testDelayedHooksCannotResurrectAStoppedOrFailedMember() {
+        var s = supervisor()
+        _ = s.exited("claude", status: 0, now: at(1))
+        _ = s.apply(.failed(message: "rejected"), to: "codex", now: at(1))
+        for member in ["claude", "codex"] {
+            _ = s.apply(.started(sessionId: "old", reason: nil), to: member, now: at(2))
+            _ = s.apply(.turnStarted, to: member, now: at(3))
+            XCTAssertTrue(s.apply(.turnEnded(lastMessage: nil), to: member, now: at(4)).isEmpty)
+        }
+        XCTAssertEqual(s.state(of: "claude"), .notRunning)
+        XCTAssertEqual(s.state(of: "codex"), .error(reason: "rejected"))
+        s.launched("codex", now: at(5))
+        _ = s.apply(.started(sessionId: "new", reason: nil), to: "codex", now: at(6))
+        XCTAssertTrue(s.isReady("codex"))
+    }
+
     func testTurnStartUnlocksTheTerminalAndTheMemberIsWorking() {
         var s = supervisor()
         _ = s.apply(.started(sessionId: nil, reason: nil), to: "claude", now: at(1))

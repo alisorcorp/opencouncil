@@ -18,6 +18,8 @@ public final class EventTail: @unchecked Sendable {
     }
 
     public func start(replayExisting: Bool = false) { tail.start(replayExisting: replayExisting) }
+    public func startFromEnd() throws { try tail.startFromEnd() }
     public func stop() { tail.stop() }
     public func poll() { tail.poll() }
+    public func pollSync() { tail.pollSync() }
 }

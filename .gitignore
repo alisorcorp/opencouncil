@@ -23,6 +23,4 @@ app/signing.local
 /ASTRA-HANDOFF.md
 /HANDOFF.md
 /HANDOFF.receipt.json
-/docs/*.psd
-/docs/*.ai
-/docs/fonts/
+/docs/

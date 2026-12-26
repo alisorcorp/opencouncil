@@ -14,8 +14,15 @@ final class ScreenWatcher {
     private(set) var blockedHints: [String: String] = [:]
     /// Members whose blocked state came from the screen rather than from a hook.
     private(set) var blocked: Set<String> = []
-    /// Each member's last visible screen and when it last changed for real.
-    private var screens: [String: (lines: [String], since: Date)] = [:]
+    /// Keep the raw text too so a quiet terminal doesn't need to be normalized and scanned every tick.
+    private struct Screen {
+        let lines: [String]
+        let words: [String]
+        let since: Date
+        let answering: Bool
+        let dialog: ScreenHeuristics.Dialog?
+    }
+    private var screens: [String: Screen] = [:]
 
     /// A screen that has not changed for this long is quiescent enough to be read for an API error, as
     /// chat.py's `wait_quiet` does before it nudges a member.
@@ -60,23 +67,32 @@ final class ScreenWatcher {
               launchedAt: Date, now: Date) -> [Signal] {
         // Two screens are worth reading: one that has not reached its prompt yet, and one that is meant to be
         // answering right now. Anything else is a member working, and its output is nobody's business.
+        // ACP reports readiness, permission requests and failures explicitly. Model
+        // output that happens to quote an error or trust dialog is never a signal.
+        guard host.plan?.usesACP != true else { return [] }
         let launching = state == .starting || (blocked.contains(member) && state.needsAttention)
         let answering = hasDeliveryInFlight && state.isWorking
         guard launching || answering else { screens[member] = nil; return [] }
 
         let lines = host.recentLines(Self.visibleLines)
-        // Compare words only: decoration animations (Codex's twinkling braille, spinners, block cursors) must
-        // not keep a member "starting" for ever; a remaining one- or two-character wobble is cosmetic too.
-        let words = ScreenHeuristics.normalized(lines)
-        if let previous = screens[member] {
-            if previous.lines != words {
-                let since = ScreenHeuristics.isCosmeticChange(from: previous.lines, to: words) ? previous.since : now
-                screens[member] = (words, since)
-            }
+        let previous = screens[member]
+        let screen: Screen
+        if let previous, previous.answering == answering, previous.lines == lines {
+            screen = previous
         } else {
-            screens[member] = (words, now)
+            // Spinners and other decorations must not reset the clock. A new delivery, however, must
+            // never inherit quiet time accumulated while the member was starting.
+            let words = ScreenHeuristics.normalized(lines)
+            var since = now
+            if let previous, previous.answering == answering,
+               ScreenHeuristics.isCosmeticChange(from: previous.words, to: words) {
+                since = previous.since
+            }
+            screen = Screen(lines: lines, words: words, since: since, answering: answering,
+                            dialog: answering ? nil : ScreenHeuristics.blockingDialog(in: lines))
+            screens[member] = screen
         }
-        let stableFor = now.timeIntervalSince(screens[member]?.since ?? now)
+        let stableFor = now.timeIntervalSince(screen.since)
 
         if answering {
             guard stableFor >= Self.apiErrorQuietFor, let error = ScreenHeuristics.trailingError(in: lines) else {
@@ -85,7 +101,7 @@ final class ScreenWatcher {
             screens[member] = nil      // the nudge redraws the screen; start the clock again
             return [.apiError(error)]
         }
-        if let dialog = ScreenHeuristics.blockingDialog(in: lines) {
+        if let dialog = screen.dialog {
             blockedHints[member] = "\(dialog.reason): \(dialog.hint)"
             return blocked.insert(member).inserted ? [.event(.blocked(reason: dialog.reason))] : []
         }

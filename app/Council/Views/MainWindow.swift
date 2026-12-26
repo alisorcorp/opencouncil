@@ -5,29 +5,39 @@ import CouncilCore
 struct MainWindow: View {
     /// Optional on purpose: the snapshot tool builds this window with no app environment around it.
     @Environment(AppEnvironment.self) private var env: AppEnvironment?
+    @Environment(\.appearsActive) private var active
     @State private var sessions: SessionsModel
     @State private var current: SessionViewModel?
     @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var searchRequested = false
     private let live: LiveSessions?
     private let initialSelection: String?
     private let autoStartMembers: Bool
     private let initialDetail: DetailMode?
+    private let snapshotView: String?
 
     /// `initialSelection`, `autoStartMembers` and `initialDetail` serve the offscreen snapshot tool, which
     /// opens a given session (optionally with its members started and one terminal showing) and captures it.
     init(paths: CouncilPaths, live: LiveSessions? = nil, initialSelection: String? = nil,
-         autoStartMembers: Bool = false, initialDetail: DetailMode? = nil) {
+         autoStartMembers: Bool = false, initialDetail: DetailMode? = nil, snapshotView: String? = nil) {
         _sessions = State(initialValue: SessionsModel(paths: paths))
         self.live = live
         self.initialSelection = initialSelection
         self.autoStartMembers = autoStartMembers
         self.initialDetail = initialDetail
+        self.snapshotView = snapshotView
+        if snapshotView == "collapsed" { _columns = State(initialValue: .detailOnly) }
     }
 
     var body: some View {
-        split.withSidebarToggle(toggleButton)
+        split.withSidebarToggle(toggleButton, visible: columns == .detailOnly)
             .font(Typography.body)
-        .background(Palette.canvas)
+            .modifier(NewSessionSheets(sessions: sessions))
+        .background(Palette.surface)
+        .onChange(of: current?.messages.isEmpty) { _, empty in
+            guard empty == false, let snapshotView, let vm = current, vm.summary.id == initialSelection else { return }
+            SnapshotCommand.configure(vm, for: snapshotView)
+        }
         .task {
             if let initialSelection {
                 await sessions.refresh()
@@ -36,7 +46,13 @@ struct MainWindow: View {
             sessions.start()
             env?.notifier.onOpenSession = { id in sessions.selectedID = id }
         }
-        .onDisappear { sessions.stop() }
+        .onDisappear {
+            current?.close()
+            sessions.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            current?.saveDraft()
+        }
         .onChange(of: sessions.selectedID) { _, id in
             select(id)
             env?.visibleSessionID = id
@@ -50,8 +66,13 @@ struct MainWindow: View {
         .onChange(of: sessions.unread) { _, counts in
             env?.notifier.setBadge(counts.values.reduce(0, +))
         }
+        .onReceive(NotificationCenter.default.publisher(for: .councilFindSession)) { _ in
+            guard active else { return }
+            columns = .all
+            searchRequested = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: .councilToggleTerminal)) { _ in
-            guard let vm = current else { return }
+            guard active, let vm = current else { return }
             if case .terminal = vm.detailMode {
                 vm.detailMode = .conversation
             } else if let first = vm.agents.first {
@@ -59,9 +80,11 @@ struct MainWindow: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .councilWrapUp)) { _ in
+            guard active else { return }
             current?.send("Let's wrap it up. Final conclusions, please.")
         }
         .onReceive(NotificationCenter.default.publisher(for: .councilStopMembers)) { _ in
+            guard active else { return }
             current?.stopMembers()
             current?.stopVerdict()
         }
@@ -69,25 +92,42 @@ struct MainWindow: View {
 
     private var split: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            SidebarView(current: current, live: live)
+            SidebarView(searchRequested: $searchRequested, current: current, live: live, collapse: toggleSidebar)
                 .environment(sessions)
                 // The system toggle has to be removed on the sidebar column itself, not on the split view, and
                 // before the width is set: the toolbar modifier otherwise swallows the column width.
                 .toolbar(removing: .sidebarToggle)
-                .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 420)
+                .navigationSplitViewColumnWidth(min: 216, ideal: 242, max: 360)
         } detail: {
             DetailView(current: current)
+                .environment(sessions)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(LinearGradient(colors: [Palette.deskTop, Palette.deskBase],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing))
+                .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 17, style: .continuous)
+                        .strokeBorder(LinearGradient(colors: [Palette.edgeLight, Palette.hairline.opacity(0.28)],
+                                                     startPoint: .top, endPoint: .bottom))
+                        .allowsHitTesting(false)
+                }
+                .padding(.leading, columns == .detailOnly ? 8 : 1)
+                .padding([.trailing, .bottom], 8).padding(.top, 5)
+                .background(Palette.surface)
+                .ignoresSafeArea(.container, edges: columns == .detailOnly ? [] : .top)
         }
         .navigationSplitViewStyle(.balanced)
     }
 
     /// Our own collapse control: the glyph alone, in the same muted grey as the other secondary icons.
+    private func toggleSidebar() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            columns = columns == .detailOnly ? .all : .detailOnly
+        }
+    }
+
     private var toggleButton: some View {
-        Button {
-            withAnimation(.easeOut(duration: 0.2)) {
-                columns = columns == .detailOnly ? .all : .detailOnly
-            }
-        } label: {
+        Button(action: toggleSidebar) {
             Image(systemName: "sidebar.left")
                 .font(Typography.font(15, .regular))
                 .foregroundStyle(Palette.mutedIcon)
@@ -129,14 +169,16 @@ extension View {
     /// Puts `button` in the titlebar where the system sidebar toggle used to sit. On macOS 26 a toolbar item is
     /// drawn inside a glass capsule unless the shared background is hidden, which is the circle we do not want.
     @ViewBuilder
-    func withSidebarToggle(_ button: some View) -> some View {
+    func withSidebarToggle(_ button: some View, visible: Bool) -> some View {
         if #available(macOS 26.0, *) {
             self.toolbar {
-                ToolbarItem(id: "sidebar-toggle", placement: .navigation) { button }
-                    .sharedBackgroundVisibility(.hidden)
+                if visible {
+                    ToolbarItem(id: "sidebar-toggle", placement: .navigation) { button }
+                        .sharedBackgroundVisibility(.hidden)
+                }
             }
         } else {
-            self.toolbar { ToolbarItem(placement: .navigation) { button } }
+            self.toolbar { if visible { ToolbarItem(placement: .navigation) { button } } }
         }
     }
 }
@@ -151,14 +193,12 @@ struct DetailView: View {
                 TerminalPane(vm: vm, member: member)
             case .conversation:
                 switch vm.summary.kind {
-                case .chat: ConversationView(vm: vm)
+                case .chat: ConversationView(vm: vm).id(vm.summary.id)
                 case .verdict: VerdictView(vm: vm)
                 }
             }
         } else {
-            EmptyState(title: "No session selected",
-                       detail: "Pick a chat or a verdict from the sidebar, or start a new chat with ⌘N.",
-                       icon: .agents)
+            CouncilWelcome()
         }
     }
 }

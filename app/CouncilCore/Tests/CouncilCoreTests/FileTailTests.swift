@@ -68,6 +68,23 @@ final class FileTailTests: XCTestCase {
         XCTAssertEqual(c.all(), ["new"])
     }
 
+    func testSynchronousBoundaryKeepsImmediateWritesAndDrainsInOrder() throws {
+        let url = dir.appendingPathComponent("events.jsonl")
+        try "old\n".write(to: url, atomically: true, encoding: .utf8)
+        let c = Collector()
+        let tail = FileTail(url: url) { c.add($0.map { String(decoding: $0, as: UTF8.self) }) }
+        defer { tail.stop() }
+        try tail.startFromEnd()
+        try append("new\npar", to: url)
+        tail.pollSync()
+        XCTAssertEqual(c.all(), ["new"])
+        try append("tial\n", to: url)
+        tail.pollSync()
+        XCTAssertEqual(c.all(), ["new", "partial"])
+        let missing = FileTail(url: dir.appendingPathComponent("missing/log")) { _ in }
+        XCTAssertThrowsError(try missing.startFromEnd())
+    }
+
     func testSurvivesAtomicReplaceAndTruncation() throws {
         let url = dir.appendingPathComponent("log.jsonl")
         try "a\n".write(to: url, atomically: true, encoding: .utf8)
@@ -116,6 +133,33 @@ final class FileTailTests: XCTestCase {
         let e = expectation(description: "two"); box.expect(count: 2, e)
         wait(for: [e], timeout: 3)
         XCTAssertEqual(box.all(), ["user", "codex"])
+    }
+
+    func testBusBatchesDistinguishAppendsFromReplaysIncludingEmptyFiles() throws {
+        let bus = Bus(directory: dir)
+        let first = try bus.append(sender: "user", text: "hi", members: [])
+        let history = try Data(contentsOf: bus.logURL)
+        let box = Collector()
+        let tail = BusTail(bus: bus) { messages, replay in
+            box.add([(replay ? "reset " : "append ") + messages.map(\.sender).joined(separator: ",")])
+        }
+        defer { tail.stop() }
+        func awaitBatches(_ count: Int) {
+            let ready = expectation(description: "batch \(count)")
+            box.expect(count: count, ready)
+            wait(for: [ready], timeout: 3)
+        }
+        tail.start()
+        awaitBatches(1)
+        try bus.appendRaw(Message(id: first.id, ts: first.ts, sender: "codex", text: "reply"))
+        awaitBatches(2)
+        try history.write(to: bus.logURL, options: .atomic)
+        awaitBatches(3)
+        try Data().write(to: bus.logURL)
+        awaitBatches(4)
+        try bus.appendRaw(first)
+        awaitBatches(5)
+        XCTAssertEqual(box.all(), ["reset user", "append codex", "reset user", "reset ", "append user"])
     }
 
     /// kqueue reports nothing about writes that land while the source is being set up. Without a read straight

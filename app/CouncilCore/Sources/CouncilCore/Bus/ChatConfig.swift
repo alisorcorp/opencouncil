@@ -1,8 +1,13 @@
 import Foundation
 
-/// `config.json` of a chat directory, written by chat.py `prepare_chat`. The app reads it and never writes it (R20);
-/// app-owned state goes to `app.json` (see `SessionAppState`).
+/// The shared config.json created once for each chat. Mutable app state lives in app.json.
 public struct ChatConfig: Codable, Sendable, Equatable {
+    public enum Role: Sendable, Equatable {
+        case writer, reviewer
+
+        public var label: String { self == .writer ? "Writer" : "Reviewer" }
+    }
+
     public struct Member: Codable, Sendable, Equatable {
         public var name: String?
         public var backend: String?
@@ -34,11 +39,19 @@ public struct ChatConfig: Codable, Sendable, Equatable {
     public var budget: Int?
     public var effort: String?
     public var resumed: [String]?
+    /// App-only. A missing key preserves the original per-member permissions of existing chats.
+    public var writer: String?
 
     public init(created: String, cwd: String, title: String?, members: [String: Member], order: [String],
-                budget: Int? = 20, effort: String? = "medium", resumed: [String]? = nil) {
+                budget: Int? = 20, effort: String? = "medium", resumed: [String]? = nil, writer: String? = nil) {
         self.created = created; self.cwd = cwd; self.title = title; self.members = members
         self.order = order; self.budget = budget; self.effort = effort; self.resumed = resumed
+        self.writer = writer
+    }
+
+    public func role(for name: String) -> Role? {
+        guard let writer, members[name] != nil else { return nil }
+        return name == writer ? .writer : .reviewer
     }
 
     public static func load(from directory: URL) throws -> ChatConfig {

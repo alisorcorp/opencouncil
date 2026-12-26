@@ -3,7 +3,7 @@ import Foundation
 /// Consensus score parsing, a port of `parse_score` in council.py (`Score: NN/100` anywhere in the verdict,
 /// clamped to 0…100) that also tolerates Markdown bold around the number, e.g. `Score: **85**/100`.
 public enum ConsensusScore {
-    nonisolated(unsafe) private static let regex = try! NSRegularExpression(pattern: #"Score:\s*\**\s*(\d{1,3})\s*\**\s*/\s*100"#)
+    private static let regex = try! NSRegularExpression(pattern: #"Score:\s*\**\s*(\d{1,3})\s*\**\s*/\s*100"#)
 
     public static func parse(_ text: String) -> Int? {
         let ns = text as NSString

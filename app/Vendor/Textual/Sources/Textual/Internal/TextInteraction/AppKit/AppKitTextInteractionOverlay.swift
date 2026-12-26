@@ -1,6 +1,33 @@
 #if TEXTUAL_ENABLE_TEXT_SELECTION && canImport(AppKit) && !targetEnvironment(macCatalyst)
   import SwiftUI
 
+  /// An opt-in snapshot of a completed selection, without using the clipboard.
+  /// Context clicks have no floating-menu anchor.
+  @MainActor public struct TextualSelection {
+    public let text: String
+    public let anchor: CGRect?
+    weak var source: NSTextInteractionView?
+
+    public func clear() { source?.resetSelection() }
+  }
+
+  @MainActor public struct TextualSelectionActions {
+    let changed: (TextualSelection?) -> Void
+    let menu: (NSMenu, TextualSelection?) -> Void
+
+    public init(
+      changed: @escaping (TextualSelection?) -> Void,
+      menu: @escaping (NSMenu, TextualSelection?) -> Void
+    ) {
+      self.changed = changed
+      self.menu = menu
+    }
+  }
+
+  extension EnvironmentValues {
+    @Entry public var textualSelectionActions: TextualSelectionActions?
+  }
+
   // MARK: - Overview
   //
   // `AppKitTextInteractionOverlay` bridges the shared `TextSelectionModel` into an `NSView`.
@@ -31,6 +58,7 @@
       nsView.model = model
       nsView.exclusionRects = overflowFrames
       nsView.openURL = context.environment.openURL
+      nsView.selectionActions = context.environment.textualSelectionActions
     }
   }
 #endif

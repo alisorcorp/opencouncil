@@ -27,6 +27,8 @@ public struct ChatRouter: Sendable {
     public var muted: Set<String> = []
     /// How long a burst of messages is allowed to gather before it goes out as one delivery.
     public var coalesce: TimeInterval
+    /// These members return text over a protocol instead of running a command to post.
+    public var directReplyMembers: Set<String> = []
 
     /// Every message the router has seen, in bus order (chat.py's `Router.msgs`).
     private(set) var messages: [Message] = []
@@ -55,10 +57,16 @@ public struct ChatRouter: Sendable {
 
     /// Records new bus messages and routes them. Returns the notes to post; deliveries follow from `tick`.
     @discardableResult
-    public mutating func append(_ new: [Message], now: Date = Date()) -> [Effect] {
+    public mutating func append(_ new: [Message], now: Date = Date(), contextOnly: IndexSet = []) -> [Effect] {
         var effects: [Effect] = []
-        for m in new {
+        for (offset, m) in new.enumerated() {
             messages.append(m)
+            // A requested review can inform a later question, but never initiates
+            // a mention or gets mistaken for a reply to a concurrent question.
+            if contextOnly.contains(offset) {
+                round?.contextOnly.insert(messages.count - 1)
+                continue
+            }
             effects += route(m, now: now)
         }
         return effects
@@ -71,7 +79,12 @@ public struct ChatRouter: Sendable {
         var effects: [Effect] = []
         var targets: [String]
         if m.isFromUser {
-            wrapping = ChatRouter.isWrapUp(m.text)
+            // A blockquote is context, even if the quoted author said “wrap it up”.
+            let request = m.text.contains("> ")
+                ? m.text.components(separatedBy: "\n").filter { !$0.hasPrefix("> ") }.joined(separator: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                : m.text
+            wrapping = ChatRouter.isWrapUp(request)
             spent = [:]
             noticed = []
             targets = (m.to.isEmpty ? members : m.to).filter { $0 != Message.userSender }
@@ -102,7 +115,7 @@ public struct ChatRouter: Sendable {
         if m.isFromUser {
             // A question put to the whole council gets the reaction pass; one addressed to a single member is
             // answered by that member, and nobody is asked to react to the answer.
-            round = (!wrapping && delivered.count > 1) ? ReactionRound(messageId: m.id, waiting: Set(delivered)) : nil
+            round = (!wrapping && delivered.count > 1) ? ReactionRound(replyStart: messages.count, waiting: Set(delivered)) : nil
         } else if round != nil {
             // A member pulled into the round by a mention is already replying; it does not need a nudge to react.
             for t in delivered { round?.excluded.insert(t) }
@@ -123,9 +136,10 @@ public struct ChatRouter: Sendable {
             cursors[member] = messages.count
             due[member] = nil
             guard !fresh.isEmpty else { continue }
-            round?.started.insert(member)
-            effects.append(.deliver(member: member, text: Briefing.delivery(name: member, messages: Array(fresh),
-                                                                           wrapping: wrapping)))
+            // A delivery queued before this question may be going to someone outside the round.
+            if round?.waiting.contains(member) == true { round?.started.insert(member) }
+            effects.append(.deliver(member: member, text: Briefing.delivery(name: member, messages: fresh,
+                                                                           wrapping: wrapping, directReply: directReplyMembers.contains(member))))
         }
         effects += reactionEffects(now: now, ready: ready)
         return effects
@@ -144,9 +158,13 @@ public struct ChatRouter: Sendable {
         guard candidates.count > 1 else { return [] }
         var effects: [Effect] = []
         for member in members where candidates.contains(member) {
-            let others = messages.filter { $0.id > pass.messageId && $0.sender != member && $0.isContent }
+            let others = messages[pass.replyStart...].indices.compactMap { index -> Message? in
+                let message = messages[index]
+                guard !pass.contextOnly.contains(index), message.sender != member, message.isContent else { return nil }
+                return message
+            }
             guard !others.isEmpty else { continue }
-            effects.append(.deliver(member: member, text: Briefing.reaction(name: member, messages: others)))
+            effects.append(.deliver(member: member, text: Briefing.reaction(name: member, messages: others, directReply: directReplyMembers.contains(member))))
             spent[member, default: 0] += 1
             cursors[member] = messages.count
             due[member] = nil
@@ -191,7 +209,7 @@ public struct ChatRouter: Sendable {
     /// Whether a delivery is queued or in flight for `member` (the composer shows it as "queued").
     public func hasPendingDelivery(for member: String) -> Bool { due[member] != nil }
 
-    nonisolated(unsafe) private static let wrapRegex = try! NSRegularExpression(
+    private static let wrapRegex = try! NSRegularExpression(
         pattern: #"\bwrap(?:ping)?\s+(?:it|this|things)?\s*up\b|^/wrap\b"#, options: [.caseInsensitive])
 
     /// chat.py's `WRAP_RE`: "wrap it up", "wrapping up", "/wrap" at the start of the message.
@@ -201,7 +219,8 @@ public struct ChatRouter: Sendable {
     }
 
     private struct ReactionRound: Sendable {
-        let messageId: Int64
+        /// Position just after the question. Timestamp IDs can collide or arrive out of order.
+        let replyStart: Int
         /// Members still to finish their turn on this user message.
         var waiting: Set<String>
         /// Everyone the user's message went to, which is who the pass is offered to.
@@ -210,9 +229,10 @@ public struct ChatRouter: Sendable {
         var started: Set<String> = []
         /// Members a peer has already pulled back into the conversation with a mention.
         var excluded: Set<String> = []
+        var contextOnly = IndexSet()
 
-        init(messageId: Int64, waiting: Set<String>) {
-            self.messageId = messageId
+        init(replyStart: Int, waiting: Set<String>) {
+            self.replyStart = replyStart
             self.waiting = waiting
             self.delivered = waiting
         }

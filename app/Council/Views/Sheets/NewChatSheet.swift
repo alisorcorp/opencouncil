@@ -4,7 +4,6 @@ import CouncilCore
 
 /// Starting a chat from the app: a name, the folder the members work in, and who is at the table. The roster
 /// comes from `council.toml`; members whose backend has no terminal are shown but cannot be picked (R16).
-/// Verdict runs still come from the CLI until the verdict unit lands.
 struct NewChatSheet: View {
     let paths: CouncilPaths
     /// Called with the directory of the chat that was created.
@@ -14,6 +13,7 @@ struct NewChatSheet: View {
     @State private var title = ""
     @State private var folder: URL
     @State private var selected: Set<String> = []
+    @State private var writer: String?
     @State private var effort = "medium"
     @State private var budget = 20
     @State private var config: CouncilConfig?
@@ -28,7 +28,11 @@ struct NewChatSheet: View {
     }
 
     private var members: [CouncilConfig.Member] { config?.orderedMembers ?? [] }
-    private var canCreate: Bool { !title.trimmingCharacters(in: .whitespaces).isEmpty && !selected.isEmpty }
+    private var writerMissing: Bool { writer.map { !selected.contains($0) } ?? false }
+    private var canCreate: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !selected.isEmpty &&
+            (writer == nil || (!writerMissing && selected.count > 1))
+    }
     /// The working folder holds the config and hook code — a caution, not a block: working on Council itself is
     /// a real use, and it is what this project's own councils do.
     private var folderExposesCouncil: Bool {
@@ -52,28 +56,40 @@ struct NewChatSheet: View {
                         }
                     }
                     if folderExposesCouncil {
-                        Label("This is the Council app's own folder. Members will have file and shell tools over "
-                              + "council.toml and the hook scripts. Fine if you mean to work on Council itself; "
-                              + "otherwise choose your project's folder.", systemImage: "exclamationmark.triangle")
+                        Label("This folder includes Council’s settings and hook scripts. Choose a different folder unless you intend to work on Council.",
+                              systemImage: "exclamationmark.triangle")
                             .font(Typography.caption).foregroundStyle(Palette.vermilion)
                     }
-                } footer: {
-                    Text("Members work in this folder — they read and edit files here on their own. "
-                         + "Anything riskier, like running a command, they ask about in their own terminal.")
-                        .font(Typography.caption).foregroundStyle(.secondary)
                 }
 
-                Section("Members") {
+                Section {
+                    Picker("Who can edit files", selection: $writer) {
+                        Text("All members").tag(String?.none)
+                        if let writer, writerMissing {
+                            Text("Choose a writer…").tag(Optional(writer)).disabled(true)
+                        }
+                        ForEach(members.filter { selected.contains($0.name) }) { member in
+                            Text("Only \(member.label)").tag(Optional(member.name))
+                        }
+                    }
+                    .disabled(selected.count < 2 && writer == nil)
                     ForEach(members) { member in
                         MemberToggle(member: member, isOn: Binding(
                             get: { selected.contains(member.name) },
                             set: { on in
                                 if on { selected.insert(member.name) } else { selected.remove(member.name) }
-                            }))
+                            }), role: writer.map { $0 == member.name ? .writer : .reviewer })
                     }
                     if members.isEmpty {
                         Text("No members in council.toml").foregroundStyle(.secondary)
                     }
+                } header: {
+                    Text("Members")
+                } footer: {
+                    Text(writer == nil
+                         ? "Members can edit project files. Pick one writer to give everyone else read-only access."
+                         : "In Council.app, only the writer can edit project files. Reviewers inspect changes independently and suggest fixes in chat.")
+                        .font(Typography.subheadline).foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -81,9 +97,13 @@ struct NewChatSheet: View {
                         ForEach(Self.efforts, id: \.self) { Text($0).tag($0) }
                     }
                     Stepper("Replies per member, per message: \(budget)", value: $budget, in: 1...99)
+                } footer: {
+                    Text("Check the member terminals for command approvals.")
+                        .font(Typography.subheadline).foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
 
             if let error {
                 Text(error).font(Typography.callout).foregroundStyle(Palette.vermilion)
@@ -93,20 +113,27 @@ struct NewChatSheet: View {
             HStack {
                 Text(summary).font(Typography.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction)
                 Button("Start chat", action: create)
+                    .buttonStyle(MintButtonStyle())
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canCreate)
             }
             .padding(.horizontal, 22).padding(.vertical, 16)
         }
-        .frame(width: 540)
+        .frame(width: 560, height: min(640, (NSScreen.main?.visibleFrame.height ?? 800) - 96))
+        .font(Typography.body)
+        .background(Palette.surface)
+        .tint(Palette.accent)
         .onAppear(perform: load)
     }
 
     private var summary: String {
+        if writerMissing { return "Choose a writer from the selected members." }
+        if writer != nil && selected.count < 2 { return "Select another member to review." }
         guard canCreate else { return "Name the chat and pick at least one member." }
         let n = selected.count
+        if writer != nil { return "1 writer · \(n - 1) reviewer\(n == 2 ? "" : "s")" }
         return "\(n) member\(n == 1 ? "" : "s") · members are briefed when the chat opens"
     }
 
@@ -123,6 +150,9 @@ struct NewChatSheet: View {
                 if !offered.isEmpty { selected = Set(offered) }
                 if Self.efforts.contains(last.effort) { effort = last.effort }
                 if last.budget > 0 { budget = last.budget }
+                // Never promote a replacement member or grant everyone write access implicitly.
+                // An unavailable previous writer puts the picker into its explicit choice state.
+                writer = last.writer
             }
         } catch {
             self.error = error.localizedDescription
@@ -140,13 +170,13 @@ struct NewChatSheet: View {
     }
 
     private func create() {
-        guard let config else { return }
+        guard canCreate, let config else { return }
         do {
             let factory = ChatSessionFactory(paths: paths, config: config)
             let order = config.memberOrder.filter { selected.contains($0) }
             let dir = try factory.create(title: title.trimmingCharacters(in: .whitespaces), members: order,
-                                         cwd: folder, budget: budget, effort: effort)
-            SheetMemory.save(SheetMemory.Chat(members: order, effort: effort, budget: budget),
+                                         cwd: folder, budget: budget, effort: effort, writer: writer)
+            SheetMemory.save(SheetMemory.Chat(members: order, effort: effort, budget: budget, writer: writer),
                              key: SheetMemory.chatKey)
             onCreate(dir)
             dismiss()
@@ -160,6 +190,7 @@ struct NewChatSheet: View {
 struct MemberToggle: View {
     let member: CouncilConfig.Member
     @Binding var isOn: Bool
+    var role: ChatConfig.Role? = nil
 
     var body: some View {
         Toggle(isOn: $isOn) {
@@ -167,7 +198,17 @@ struct MemberToggle: View {
                 Avatar(label: member.label, color: Palette.mutedIcon, size: 22,
                        image: AvatarCatalog.imageName(member: member.name, backend: member.backendName, model: member.model))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(member.label).lineLimit(1)
+                    HStack(spacing: 7) {
+                        Text(member.label).lineLimit(1)
+                        if isOn, let role {
+                            HStack(spacing: 4) {
+                                Image(systemName: role == .writer ? "pencil" : "eye")
+                                    .foregroundStyle(role == .writer ? Palette.gold : Palette.secondaryText)
+                                Text(role.label).foregroundStyle(Palette.secondaryText)
+                            }
+                            .font(Typography.subheadlineSemibold).fixedSize()
+                        }
+                    }
                     Text(member.detail).font(Typography.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -180,6 +221,7 @@ struct MemberToggle: View {
 private extension CouncilConfig.Member {
     var detail: String {
         guard isAvailable else { return "\(backendName) · no terminal, not available in the app" }
+        if backend == .dsh { return "OpenRouter · DeepSeek Flash Latest · Web search" }
         return model.isEmpty ? backendName : "\(backendName) · \(model)"
     }
 }

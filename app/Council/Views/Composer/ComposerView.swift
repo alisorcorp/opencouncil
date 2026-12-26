@@ -8,6 +8,7 @@ struct ComposerView: View {
     @Bindable var vm: SessionViewModel
     @State private var mention: ComposerTextView.MentionQuery?
     @State private var completion: String?
+    @State private var isComposing = false
     @State private var highlighted = 0
     @State private var height: CGFloat = 21
     @State private var showingBudget = false
@@ -21,53 +22,105 @@ struct ComposerView: View {
         }
     }
 
-    private var canSend: Bool { !vm.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
     var body: some View {
+        let canSend = !isComposing && vm.draft.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        let matches = suggestions
         VStack(alignment: .leading, spacing: 0) {
-            if !suggestions.isEmpty { MentionList(agents: suggestions, highlighted: highlighted, pick: complete) }
-            VStack(spacing: 8) {
-                HStack(alignment: .bottom, spacing: 10) {
+            if !matches.isEmpty { MentionList(agents: matches, highlighted: highlighted, pick: complete) }
+            VStack(spacing: 5) {
+                if let quote = vm.quotedPassage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "quote.opening")
+                        Text(quote).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 2)
+                        Button {
+                            vm.quotedPassage = nil
+                            vm.composerFocus &+= 1
+                            vm.saveDraft()
+                        } label: { Image(systemName: "xmark") }
+                            .buttonStyle(QuietButtonStyle(size: 22))
+                            .help("Remove quote").accessibilityLabel("Remove quote")
+                    }
+                    .font(Typography.calloutMedium).foregroundStyle(Palette.accent)
+                    .padding(.leading, 4)
+                }
+                HStack(alignment: .bottom, spacing: 9) {
+                    audience
                     ComposerTextView(text: $vm.draft, mention: $mention, completion: $completion,
+                                     isComposing: $isComposing, focusRequest: vm.composerFocus,
                                      onHeight: { height = $0 }, onSubmit: send, onNavigationKey: navigate)
                         .frame(height: height)
                         .overlay(alignment: .topLeading) {
-                            if vm.draft.isEmpty {
-                                Text(placeholder).foregroundStyle(Palette.faintText).allowsHitTesting(false)
+                            if vm.draft.isEmpty && !isComposing {
+                                Text("Message the council…").font(Typography.font(14))
+                                    .foregroundStyle(Palette.faintText).lineLimit(1).padding(.top, 2)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
                             }
                         }
-                    Button(action: send) { IconView(.send, size: 20) }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(canSend ? AnyShapeStyle(Palette.accent) : AnyShapeStyle(.quaternary))
-                        .disabled(!canSend)
-                        .help("Send (↩) · Shift ↩ for a new line")
+                        .padding(.vertical, 5.5)
+                        .layoutPriority(1)
+                    ComposerTools(vm: vm, showingBudget: $showingBudget, onWrapUp: wrapUp)
+                    Button(action: send) {
+                        Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
+                    }
+                    .buttonStyle(MintButtonStyle(iconOnly: true))
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send message")
+                    .help(vm.isLive ? "Send (↩) · Shift ↩ for a new line" : "Send and start the members (↩)")
                 }
-                ComposerToolbar(vm: vm, showingBudget: $showingBudget, onWrapUp: wrapUp)
             }
-            .padding(.horizontal, 14).padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.hairline))
+            .padding(.horizontal, 10).padding(.vertical, 9)
+            .councilEdge(radius: 14)
         }
-        .padding(.horizontal, 20).padding(.bottom, 16).padding(.top, 6)
-        .background(Palette.canvas)
+        .padding(.bottom, 19).padding(.top, 9)
+        .onChange(of: mention) { highlighted = 0 }
     }
 
-    private var placeholder: String {
-        if vm.isLive { return "Message the council · @name to address one" }
-        return "Message the council · sending starts the members"
+    private var audience: some View {
+        Menu {
+            Button("Everyone") { address("all") }
+            Divider()
+            ForEach(vm.agents) { member in
+                Button(member.label + (vm.isMuted(member.name) ? " (muted)" : "")) { address(member.name) }
+                    .disabled(vm.isMuted(member.name))
+            }
+        } label: {
+            Image(systemName: "at").font(.system(size: 16, weight: .medium))
+                .frame(width: 32, height: 32).foregroundStyle(Palette.secondaryText)
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
+        .frame(width: 32, height: 32)
+        .disabled(isComposing)
+        .accessibilityLabel("Choose who replies").help("Choose who replies")
+    }
+
+    /// Add a recipient without disturbing the current text or a quoted passage.
+    private func address(_ name: String) {
+        let recipient = "@" + name
+        if !vm.draft.split(whereSeparator: \.isWhitespace).contains(where: { $0.lowercased() == recipient }) {
+            vm.draft = recipient + " " + vm.draft
+        }
+        mention = nil
+        vm.composerFocus &+= 1
     }
 
     private func send() {
+        guard !isComposing else { return }
         let message = vm.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return }
         switch ChatCommand.parse(message) {
         case .budget(let n): vm.setBudget(fromCommand: n)
-        case nil: vm.send(message)
+        case nil:
+            guard vm.send(message, quoting: vm.quotedPassage) else { return }
+            vm.quotedPassage = nil
+            vm.chatTab = .conversation
         }
         vm.draft = ""
         vm.saveDraft()
         mention = nil
-        height = 21
+        completion = nil
     }
 
     private func wrapUp() {
@@ -79,12 +132,13 @@ struct ComposerView: View {
 
     /// Keys the mention list claims while it is open.
     private func navigate(_ key: ComposerTextView.NavigationKey) -> Bool {
-        guard !suggestions.isEmpty else { return false }
+        let matches = suggestions
+        guard !matches.isEmpty else { return false }
         switch key {
         case .up: highlighted = max(0, highlighted - 1); return true
-        case .down: highlighted = min(suggestions.count - 1, highlighted + 1); return true
+        case .down: highlighted = min(matches.count - 1, highlighted + 1); return true
         case .tab, .accept:
-            complete(suggestions[min(highlighted, suggestions.count - 1)])
+            complete(matches[min(highlighted, matches.count - 1)])
             highlighted = 0
             return true
         case .escape: mention = nil; return true
@@ -92,58 +146,47 @@ struct ComposerView: View {
     }
 }
 
-/// Wrap-up, reply budget and the muted members, in the CLI's bottom-toolbar spirit.
-struct ComposerToolbar: View {
+/// Secondary routing controls stay within reach without a second row of chrome.
+struct ComposerTools: View {
     let vm: SessionViewModel
     @Binding var showingBudget: Bool
     let onWrapUp: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button(action: onWrapUp) {
-                HStack(spacing: 5) { IconView(.wrapUp, size: 13); Text("Wrap up") }
+        Menu {
+            Button(action: onWrapUp) { Label("Wrap up", systemImage: "checkmark.circle") }
+            Button { showingBudget = true } label: {
+                let count = vm.routerStatus.map { "\($0.budgetLeft)/\($0.budget)" } ?? String(vm.replyBudget)
+                Label("Reply budget · \(count) each", systemImage: "dial.low")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Ask everyone for a final conclusion")
-
-            if let status = vm.routerStatus {
-                Button { showingBudget.toggle() } label: {
-                    Text("\(status.budgetLeft)/\(status.budget) replies each")
-                        .monospacedDigit()
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Replies each member may send before you speak again · /budget 20 to change it")
-                .popover(isPresented: $showingBudget, arrowEdge: .top) { BudgetPopover(vm: vm) }
-                if status.wrapping {
-                    Text("wrapping up").foregroundStyle(Palette.orange)
+            Divider()
+            ForEach(vm.agents) { member in
+                let muted = vm.isMuted(member.name)
+                Button { vm.setMuted(member.name, !muted) } label: {
+                    Label((muted ? "Unmute " : "Mute ") + member.label, systemImage: muted ? "bell" : "bell.slash")
                 }
             }
-
-            Spacer()
-
-            ForEach(vm.agents.filter { vm.isMuted($0.name) }) { agent in
-                Button { vm.setMuted(agent.name, false) } label: {
-                    HStack(spacing: 4) {
-                        IconView(.bellOff, size: 12)
-                        Text(agent.label).lineLimit(1)
-                    }
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Unmute \(agent.label)")
-            }
+            Divider()
+            Button { vm.showDecisions() } label: { Label("Insert a decision…", systemImage: "books.vertical") }
+        } label: {
+            let muted = vm.agents.contains { vm.isMuted($0.name) }
+            let wrapping = vm.routerStatus?.wrapping == true
+            Image(systemName: muted ? "bell.slash" : wrapping ? "checkmark.circle" : "slider.horizontal.3")
+                .font(.system(size: 14)).foregroundStyle(muted || wrapping ? Palette.accent : Palette.faintText)
+                .frame(width: 25, height: 32).contentShape(Rectangle())
         }
-        .font(Typography.caption)
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
+        .frame(width: 25, height: 32)
+        .accessibilityLabel("Chat controls").help("Wrap up, reply budget, mutes and project decisions")
+        .popover(isPresented: $showingBudget, arrowEdge: .top) {
+            BudgetPopover(vm: vm, value: vm.replyBudget)
+        }
     }
 }
 
 struct BudgetPopover: View {
     let vm: SessionViewModel
-    @State private var value = 20
+    @State var value: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -151,11 +194,10 @@ struct BudgetPopover: View {
             Text("How many times each member may answer the others before you speak again. Typing "
                  + "/budget 20 in the chat does the same thing.")
                 .font(Typography.caption).foregroundStyle(.secondary).frame(width: 240, alignment: .leading)
-            Stepper("\(value)", value: $value, in: 1...99)
+            Stepper("\(value)", value: $value, in: 1...999)
                 .onChange(of: value) { _, n in vm.setBudget(n) }
         }
         .padding(14)
-        .onAppear { value = vm.routerStatus?.budget ?? 20 }
     }
 }
 

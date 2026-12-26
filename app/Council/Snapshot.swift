@@ -51,6 +51,19 @@ enum SnapshotCommand {
         return true
     }
 
+    /// Preview only already-saved data, without requesting a check or starting any members.
+    @MainActor
+    static func configure(_ vm: SessionViewModel, for view: String) {
+        switch view {
+        case "cross-check": vm.toggleChecks()
+        case "changes": vm.chatTab = .changed
+        case "comparison": vm.toggleChecks(); vm.chatTab = .changed
+        case "review-changes":
+            if let i = vm.messages.lastIndex(where: { $0.sender == vm.config?.writer }) { vm.reviewChanges(from: i) }
+        default: break
+        }
+    }
+
     @MainActor
     private static func render(sessionDir: URL, to out: URL, size: CGSize, live: Bool, terminal: String?,
                                settle: Double, dark: Bool = false, view: String? = nil,
@@ -86,8 +99,8 @@ enum SnapshotCommand {
                            (id: "c", title: "Icon grid", members: 1, since: now.addingTimeInterval(-75), kind: .chat)],
                 onTake: { _ in }) { })
         default:
-            content = AnyView(MainWindow(paths: paths, live: sessions, initialSelection: sessionDir.lastPathComponent,
-                                         autoStartMembers: live, initialDetail: terminal.map { .terminal($0) }))
+            content = AnyView(MainWindow(paths: paths, live: sessions, initialSelection: view == "welcome" ? nil : sessionDir.lastPathComponent,
+                                         autoStartMembers: live, initialDetail: terminal.map { .terminal($0) }, snapshotView: view))
         }
         let root = content
             .frame(width: size.width, height: size.height)

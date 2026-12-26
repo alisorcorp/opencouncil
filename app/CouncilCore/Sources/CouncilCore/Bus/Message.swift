@@ -59,7 +59,7 @@ public struct Message: Codable, Sendable, Equatable, Identifiable, Hashable {
 }
 
 public enum MessageTime {
-    nonisolated(unsafe) private static let formatter: DateFormatter = {
+    private static let formatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"

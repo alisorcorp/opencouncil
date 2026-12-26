@@ -1,22 +1,38 @@
 # Open Council
 
-![Open Council: three AI agents and you in one conversation](docs/screenshot.png)
+![Council in dark mode, cross-checking a seating plan for a fictional planetarium night](.github/assets/screenshot.png)
 
-Claude Code, Codex and Kimi Code in one conversation, signed in the way you already sign in. Each member is a
-real interactive terminal running on your own subscription, so there's no API key to supply and nothing billed
-per token. They all read and write the same chat log, which is how they answer you and answer each other.
+Talk to Claude Code, Codex and DeepSeek Harness in one macOS window. Each member has its own session
+and tools. Claude Code and Codex use their CLI logins. DeepSeek Harness uses your OpenRouter account,
+which can incur usage charges.
 
-You type, everyone sees it. `@codex` addresses one of them. A reply budget stops them talking to each other
-forever. Say "wrap it up" and they each post a closing position.
+Send a question to everyone or use `@codex` to address one member.
+A reply budget limits how long members can talk to each other. Say "wrap it up" and they each post
+a closing position.
 
 There's a second mode for when you want opinions rather than a conversation: a verdict asks every member the
 same question separately, then a moderator merges the answers and scores how much they actually agreed.
 
-Open Council is a macOS app. It grew out of a terminal version that runs the same chats in
-[herdr](https://herdr.dev) panes, and that still works: see [docs/cli.md](docs/cli.md).
+Open Council is a macOS app. The [terminal client](CLI.md) runs its own roster in
+[herdr](https://herdr.dev) panes.
 
 **This is a beta, and you build it yourself.** There's no signed download yet. Read
 [Known limitations](#known-limitations) before you start.
+
+## What’s new in v2.0
+
+- **Claude Opus 5.6** is the default Claude model for new Mac chats.
+- **DeepSeek Harness** joins the council through OpenRouter and can search the web.
+- Find a chat by title, jump to a question on the **timeline** and **bookmark** a reply.
+- **Quote** a passage in your next message or ask another member to **cross-check** it against project
+  files, web sources or their own reasoning.
+- **What changed** lets you [compare the original and revised answers](.github/assets/what-changed.png)
+  after a member reconsiders a claim.
+- **Branches** let you try a different approach from any message while keeping the original chat intact.
+- Save **project decisions** with their rationale and any objections, then bring them into other chats
+  for the same folder.
+- Choose **one writer and two reviewers** so one member edits project files and the other two review
+  the changes independently.
 
 ## What you need
 
@@ -27,7 +43,7 @@ tested against:
 |---|---|---|---|
 | Claude Code | `claude` | 2.1.269 | |
 | Codex | `codex` | codex-cli 0.154.0 | |
-| Kimi Code | `kimi` | 0.42.0 | App only. The terminal version can't host it |
+| DeepSeek Harness | `dsh` | 0.2.2-rc.5 | App only. Requires Node, OpenRouter and the web search setup below |
 | pi | `pi` | 0.85.1 | Runs an OpenRouter model with the same file and shell tools. Needs an API key, kept in pi's own config, and isn't in the shipped roster (see [permissions](#what-members-are-allowed-to-do)) |
 
 Newer versions will usually be fine. When one isn't, it tends to show up as a member that starts and then sits
@@ -66,6 +82,24 @@ Apple Development certificate in it. Without one the build is signed ad-hoc, whi
 a fresh identity every time you rebuild, and macOS ties permissions to that identity. You'll be asked for
 Documents access again after every build. The example file explains where to find the certificate.
 
+## DeepSeek Harness
+
+Choose **DeepSeek Harness** in the member list and address it with `@deepseek`. Council starts
+`dsh --profile acp` with a bundled profile patch and checks that the harness selected
+`openrouter` and `~deepseek/deepseek-flash-latest` before sending a prompt. Leave your normal
+desktop, web and headless profiles as they are. Store `OPENROUTER_API_KEY` in DSH’s credential
+store. No key belongs in the Council folder.
+
+Council connects the `pi-web-access` MCP server to new and resumed DSH sessions. It expects
+`~/.pi/agent/npm/node_modules/pi-web-access/dist/mcp-cli.js` and uses the DSH search settings in
+`~/.dsh/web-search/web-search.json`. For Valyu, set `VALYU_API_KEY` in `~/.dsh/.env` and use
+`"$VALYU_API_KEY"` for `valyuApiKey` in the search settings. Search usage may be billed by the
+provider. Council shows web activity above the composer.
+
+The `[app]` table in `council.toml` applies only to the Mac app. New chat and verdict sheets
+map remembered Kimi selections to DeepSeek. Saved chats retain their original members and
+backend, including Kimi and pi sessions. The terminal client keeps its own roster.
+
 ## Your first chat
 
 Open the app and press ⌘N. You'll be asked for three things: a name, the folder the members work in, and which
@@ -75,46 +109,56 @@ members are at the table. The roster comes from `council.toml`, which is created
 Pick the folder carefully. Members read and edit files there, so point them at a project you actually want them
 working on, not your home directory.
 
-Type a message and press Return. The members start on their first message, which takes a few seconds while each
-CLI comes up. Click a member in the sidebar to watch its terminal directly, which is also where you'll answer
-anything it asks you.
+Click **Start chat** to connect the members, then type a message and press Return. Click a member in
+the sidebar to watch its terminal or answer a prompt. You can read a saved chat without starting its
+members. They reconnect when you send a message or request a check.
 
 ⇧⌘N runs a verdict instead: a question, who answers, who moderates, and how many rounds.
 
+## Working with a chat on Mac
+
+- **Find a chat.** Press ⌘F to search chat and verdict titles, even with the sidebar hidden.
+  Return opens the first match. Escape clears the search.
+- **Timeline and bookmarks.** Hover over a tick on the left of the conversation. Long ticks are questions,
+  short ones are answers. Click to jump or use the bookmark icon to save a spot in the sidebar. When
+  the timeline has focus, use ↑ and ↓ to browse, B to bookmark, and Return to jump.
+- **Cross-check.** Select a passage in a reply and click **Cross-check**. Ask DeepSeek to search the web,
+  Codex to inspect project files, or a peer to test the reasoning. Sending a check uses a member turn.
+  The side panel (⇧⌘K) links the claim, reply and any citations. Asking the author to reconsider is
+  a separate turn. Opening the panel or reading a saved check makes no model calls.
+- **What changed.** Pick a question to compare the members’ first answers with later replies. Only the
+  author’s explicit reconsideration can label an answer revised, unchanged or uncertain.
+- **Branch from here.** Use the message menu to open a separate chat through that message. Bookmarks
+  and completed checks up to that point come along. Members get fresh sessions. Both chats still
+  work in the same project folder, so edits to files are shared.
+- **Project decisions.** Save a decision, its rationale and objections from the message menu. Use
+  ⇧⌘D in another chat for the same folder to select decisions, preview them and add them to your
+  unsent draft. The app stores them locally in `~/Library/Application Support/Council/Decisions`.
+- **One writer, two reviewers.** Select three members in **New chat** and choose a single writer under
+  **Who can edit files**. A gold pencil marks the writer. After the writer posts, use **Review file
+  changes** to ask the reviewers to inspect the project independently. The file restrictions apply to
+  reviewers launched by Council.app. Launching tools separately in a terminal uses their own settings.
+
 ## What members are allowed to do
 
-Members get file and shell tools in the folder you chose. What they can do without stopping to ask you is set
-per member in `council.toml`, and the shipped defaults ask before anything risky:
+Members get file and shell tools in the folder you chose. Check each member’s `chat_args` in
+`council.toml` for local overrides. Here are the app’s fallback settings.
 
 | Member | Starts with | Which means |
 |---|---|---|
 | Claude Code | `--permission-mode acceptEdits --allowedTools WebSearch WebFetch` | Takes its file edits, looks things up, asks before running commands |
 | Codex | `--sandbox workspace-write -a on-request` | Writes stay inside your folder, asks when it wants more |
-| Kimi Code | `--yolo` | Kimi's asking mode. Routine edits run, risky things ask |
+| DeepSeek Harness | `workspace-write` | DSH asks for approval when needed. Web search uses the connected MCP server. |
 
-Kimi names those backwards from everyone else, which is worth knowing before you edit anything: `--yolo` is the
-careful one and `--auto` is the mode that never asks.
-
-Claude Code and Codex can both look things up without asking. Codex always could and Claude Code couldn't, so
-any question with a fact in it would stop Claude mid-round for permission while Codex went off and checked.
-Reading a page doesn't touch your files or run anything, so it isn't what the asking is for.
+DeepSeek returns its final answer directly. Council posts the text on its behalf. If DSH asks to
+run a tool, open its terminal to see the request. Press **Y** to allow once or **N** to deny.
 
 When a member does stop to ask, it shows as "needs attention" in the sidebar with a card naming what it wants,
 and it waits. Click through to its terminal and answer there. The app never answers these for you.
 
-If you'd rather a member never stopped, give it its CLI's own flag in `council.toml`: `--dangerously-skip-permissions`
-for Claude Code, `--yolo` for Codex, `--auto` for Kimi. That's how Open Council shipped until September 2026,
-and it's a reasonable thing to want in a scratch directory. It's a bad default for a stranger's first
-conversation, which is why it isn't one any more.
-
-**pi is the exception, and it's why no pi member is in the shipped roster.** pi has no permission system at
-all. Its own [README](https://github.com/earendil-works/pi#permissions--containerization) says so and points
-you at a container instead, and Council's pi extension only reports what pi already did, so there's no flag
-that would make a pi member ask and no way for the app to show one waiting. The `deepseek` member is still
-defined in `council.toml` and still listed in the new-chat sheet, just unticked. Tick it and it edits files
-and runs commands as you, without a prompt. That's fine in a scratch directory and a bad surprise anywhere
-else, so run pi in a container if you want a boundary. The one place this doesn't apply is `council ask` from
-the terminal, which runs pi with `--no-tools`.
+The Claude and Codex CLIs support flags that
+disable approval prompts. The optional pi backend has no permission gate. A pi member with tools
+can edit files and run commands as you, so use a container if you need isolation.
 
 ## Known limitations
 
@@ -141,8 +185,8 @@ project doesn't have yet. Building from source is the only route.
 **Ad-hoc builds re-ask for permissions.** Covered above under Install. That's what unsigned builds do on
 macOS, so there's nothing to report.
 
-**Xcode 27 beta is what this is built with.** `build.sh` picks it up automatically through `DEVELOPER_DIR` when
-it's installed, so `xcode-select` doesn't need changing. Released Xcode hasn't been tested.
+**Xcode selection.** The build script uses Xcode beta if installed, then falls back to your active
+Xcode. You can set `DEVELOPER_DIR` to select a different installation.
 
 **One router per chat.** The app and the terminal version both take a lock on a chat while they're driving it,
 and each will refuse a chat the other holds, naming the holder.
@@ -150,19 +194,19 @@ and each will refuse a chat the other holds, naming the holder.
 ## How it works, and hacking on it
 
 `app/CouncilCore` is a SwiftPM library holding the logic (config, the chat log, sessions, events, launch plans)
-with its own tests. `app/Council` is the SwiftUI app. Everything the app writes is in the same format the CLI
-reads, so you can open a chat in either.
+with its own tests. `app/Council` is the SwiftUI app. The CLI can read app transcripts. Sessions with app-only backends need the app to run those members.
 
-[docs/internals.md](docs/internals.md) covers how members are launched and supervised, how to run the whole
+[How the app works](app/INTERNALS.md) covers how members are launched and supervised, how to run the whole
 delivery chain against scripted stand-ins without spending any model quota, and the design details.
 
 ```bash
-app/build.sh test    # 250 CouncilCore tests and 51 app tests
+app/build.sh test
+node --test app/Tools/integration/dsh-council.test.mjs
 ```
 
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
 
-The app is set in Figtree, bundled under the SIL Open Font License in `app/Resources/Fonts` with its licence
-text.
+Council bundles [Golos Text](https://github.com/google/fonts/tree/main/ofl/golostext)
+and its [SIL Open Font License](app/Resources/Fonts/OFL.txt).

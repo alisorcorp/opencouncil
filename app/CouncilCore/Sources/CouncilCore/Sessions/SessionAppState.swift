@@ -1,5 +1,24 @@
 import Foundation
 
+/// The bus is append-only. A position distinguishes even two simultaneous posts by the same
+/// sender. Check the id and sender too so a replaced log doesn't inherit unrelated marks.
+public struct MessageBookmark: Codable, Hashable, Sendable {
+    public let index: Int
+    public let id: Int64
+    public let sender: String
+
+    public init(index: Int, message: Message) {
+        self.index = index
+        self.id = message.id
+        self.sender = message.sender
+    }
+
+    public func matches(_ messages: [Message]) -> Bool {
+        messages.indices.contains(index) && messages[index].isContent
+            && self == Self(index: index, message: messages[index])
+    }
+}
+
 /// App-owned state for one session, stored as `app.json` next to `config.json`. Kept separate because
 /// the CLI rewrites `config.json` when it resumes a chat and would drop anything the app added.
 public struct SessionAppState: Codable, Sendable, Equatable {
@@ -18,11 +37,17 @@ public struct SessionAppState: Codable, Sendable, Equatable {
     /// A message typed but not sent. Kept so leaving the chat — for a member's terminal, another session, or a
     /// restart — never throws away what the user wrote.
     public var draft: String?
+    public var quotedPassage: String?
+    public var bookmarks: Set<MessageBookmark>
+    /// A connection greeting can arrive after a real question. Identify it by the
+    /// briefing delivery instead of guessing from the words the member used.
+    public var greetings: Set<ChatAnchor> = []
 
     public static let fileName = "app.json"
 
     public init(sessionIds: [String: String] = [:], cwdOverride: String? = nil, lastSeenId: Int64? = nil,
-                live: Bool = false, muted: [String] = [], budget: Int? = nil, draft: String? = nil) {
+                live: Bool = false, muted: [String] = [], budget: Int? = nil, draft: String? = nil,
+                bookmarks: Set<MessageBookmark> = []) {
         self.sessionIds = sessionIds
         self.cwdOverride = cwdOverride
         self.lastSeenId = lastSeenId
@@ -30,6 +55,7 @@ public struct SessionAppState: Codable, Sendable, Equatable {
         self.muted = muted
         self.budget = budget
         self.draft = draft
+        self.bookmarks = bookmarks
     }
 
     public init(from decoder: Decoder) throws {
@@ -41,6 +67,9 @@ public struct SessionAppState: Codable, Sendable, Equatable {
         muted = try c.decodeIfPresent([String].self, forKey: .muted) ?? []
         budget = try c.decodeIfPresent(Int.self, forKey: .budget)
         draft = try c.decodeIfPresent(String.self, forKey: .draft)
+        quotedPassage = try c.decodeIfPresent(String.self, forKey: .quotedPassage)
+        bookmarks = try c.decodeIfPresent(Set<MessageBookmark>.self, forKey: .bookmarks) ?? []
+        greetings = try c.decodeIfPresent(Set<ChatAnchor>.self, forKey: .greetings) ?? []
     }
 
     public static func load(from directory: URL) -> SessionAppState {

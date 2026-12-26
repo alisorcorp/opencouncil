@@ -11,9 +11,8 @@ extension Color {
     }
 }
 
-/// The brand palette: indigo #3D348B, periwinkle #7678ED, amber #F7B801, orange #F18701, vermilion #F35B04.
-/// Everything the app tints comes from here. In the dark the whole window is one flat near-black (#0B0B0F) and
-/// separation comes from the palette and hairline borders, not from stacked greys.
+/// Neutral reading surfaces. Mint identifies selection and actions, while member
+/// colours identify avatars, activity, and exported discussions.
 enum Palette {
     // MARK: brand
 
@@ -42,7 +41,7 @@ enum Palette {
     /// Defined from `memberHex` so an exported page colours each member exactly as the app does.
     static let members: [Color] = memberHex.map { Color(hex: $0) }
     /// The accent colour asset's two appearances, for places that cannot read the asset (an exported page).
-    static let accentHex = (light: UInt32(0x6062D8), dark: UInt32(0x7678ED))
+    static let accentHex = (light: UInt32(0x007267), dark: UInt32(0x52DAC7))
 
     static func css(_ hex: UInt32) -> String { String(format: "#%06X", hex) }
 
@@ -50,34 +49,32 @@ enum Palette {
 
     // MARK: surfaces
 
-    static let user = accent
-    /// The canvas: #0B0B0F everywhere in the dark, a cool off-white in the light.
-    static let canvas = dynamic(light: Color(hex: 0xF6F7FA), dark: Color(hex: 0x0B0B0F))
-    /// Sidebar, header and composer. The same near-black as the canvas in the dark, so the window is one field.
-    static let surface = dynamic(light: .white, dark: Color(hex: 0x0B0B0F))
-    /// A message bubble, lifted just enough to read as a block of text.
-    static let bubble = dynamic(light: .white, dark: Color(hex: 0x16161D))
-    /// Hairlines and bubble borders.
-    static let hairline = dynamic(light: Color.black.opacity(0.08), dark: Color.white.opacity(0.09))
-    /// Row hover and other faint fills.
+    static let canvas = dynamic(light: Color(hex: 0xFAFAFA), dark: Color(hex: 0x0E0E0F))
+    static let surface = dynamic(light: Color(hex: 0xF1F2F2), dark: Color(hex: 0x101011))
+    static let bubble = dynamic(light: .white, dark: Color(hex: 0x1A1A1B))
+    static let bubbleEdge = dynamic(light: Color.black.opacity(0.075), dark: .clear)
+    static let selection = dynamic(light: .white, dark: Color(hex: 0x222223))
+    static let hairline = dynamic(light: Color.black.opacity(0.10), dark: Color.white.opacity(0.10))
     static let hover = dynamic(light: Color.black.opacity(0.05), dark: Color.white.opacity(0.06))
-    /// Message text: mostly neutral, carrying just enough of the sender's colour to tell a thread apart at a
-    /// glance now that the bubbles are gone.
-    static func messageText(tintedBy color: Color) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let base = NSColor(isDark ? Color(hex: 0xE6E6EC) : Color(hex: 0x17171E))
-            let tint = NSColor(color).usingColorSpace(.sRGB) ?? .white
-            return base.usingColorSpace(.sRGB)?.blended(withFraction: isDark ? 0.22 : 0.16, of: tint) ?? base
-        })
-    }
+    static let ink = dynamic(light: Color(hex: 0x141616), dark: Color(hex: 0xF4F4F3))
+    static let secondaryText = dynamic(light: Color(hex: 0x55585A), dark: Color(hex: 0xB6B7B9))
+    static let prose = dynamic(light: Color(hex: 0x202224), dark: Color(hex: 0xE8E8E9))
+    static let mint = Color(hex: 0x52DAC7)
+    static let gold = Color(hex: 0xE5B900)
+    static let actionInk = Color(hex: 0x082824)
+    static let panelTop = dynamic(light: .white, dark: Color(hex: 0x1E1E1F))
+    static let panelBase = dynamic(light: Color(hex: 0xFAFAFA), dark: Color(hex: 0x181819))
+    static let edgeLight = dynamic(light: Color.black.opacity(0.16), dark: Color.white.opacity(0.21))
+    static let deskTop = dynamic(light: .white, dark: Color(hex: 0x161617))
+    static let deskBase = dynamic(light: Color(hex: 0xF6F7F7), dark: Color(hex: 0x0C0C0D))
+    static func messageText(tintedBy color: Color) -> Color { prose }
 
     /// A member's state, as both the dot and the words beside it.
     static func status(_ status: AgentStatus) -> Color {
         switch status {
         case .notRunning: return mutedIcon
-        case .starting: return indigo
-        case .ready: return periwinkle
+        case .starting: return secondaryText
+        case .ready: return accent
         case .working: return orange
         case .blocked: return amber
         case .error: return vermilion
@@ -85,21 +82,21 @@ enum Palette {
         }
     }
 
-    /// The user's own messages: plain white on the dark canvas, with no member tint — they are the questions a
-    /// thread is answering, not another voice in it. White would vanish on the light canvas, so it inverts.
-    static let userText = dynamic(light: Color(hex: 0x101014), dark: .white)
+    /// Questions use the same gold and dark ink in both appearances.
+    static let user = gold
+    static let userText = Color(hex: 0x19170F)
 
     /// Icons that are not the subject: the sidebar collapse control, inactive glyphs.
-    static let mutedIcon = dynamic(light: Color.black.opacity(0.45), dark: Color.white.opacity(0.45))
+    static let mutedIcon = dynamic(light: Color.black.opacity(0.55), dark: Color.white.opacity(0.59))
 
     /// The quiet text: timestamps, the composer's placeholder, a member's effort, the sidebar's counts.
     /// AppKit's `.tertiary` is about a quarter opacity, which against this canvas reads as nearly absent, so
     /// these are named rather than borrowed — a notch brighter, and still clearly below `.secondary`.
     /// Dark carries slightly more: white on a near-black ground reads dimmer than black on white at the same
     /// opacity.
-    static let faintText = dynamic(light: Color.black.opacity(0.42), dark: Color.white.opacity(0.44))
+    static let faintText = dynamic(light: Color.black.opacity(0.59), dark: Color.white.opacity(0.59))
     /// A step quieter still, for the clock on a system note where the note itself is the point.
-    static let faintestText = dynamic(light: Color.black.opacity(0.30), dark: Color.white.opacity(0.32))
+    static let faintestText = dynamic(light: Color.black.opacity(0.55), dark: Color.white.opacity(0.55))
 
     /// Unread counts and anything that means "look here".
     static let attention = vermilion

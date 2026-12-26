@@ -35,9 +35,82 @@ public struct SessionStore: Sendable {
 
     /// Every session, newest activity first. Directories without a readable config.json are skipped.
     public func scan(fileManager: FileManager = .default) -> [SessionSummary] {
+        scan(fileManager: fileManager) { Self.chatSummary(directory: $0, fileManager: fileManager) }
+    }
+
+    /// Keep one small entry per chat between sidebar polls, never the messages themselves.
+    public struct SidebarSnapshot: Sendable {
+        public fileprivate(set) var sessions: [SessionSummary] = []
+        public fileprivate(set) var unread: [String: Int] = [:]
+        fileprivate var logs: [URL: LogSummary] = [:]
+    }
+
+    fileprivate struct LogSummary: Sendable {
+        let stamp: LogStamp
+        let lastSeen: Int64?
+        let count: Int
+        let lastDate: Date?
+        let unread: Int
+    }
+
+    /// Include replacement and in-place changes even if a sync preserves file size and modification time.
+    fileprivate struct LogStamp: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modified, modifiedNanos, changed, changedNanos: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            modified = info.st_mtimespec.tv_sec
+            modifiedNanos = info.st_mtimespec.tv_nsec
+            changed = info.st_ctimespec.tv_sec
+            changedNanos = info.st_ctimespec.tv_nsec
+        }
+    }
+
+    /// Config and read position can change independently of the transcript. Refresh both, and derive
+    /// the message count, activity date and unread badge from the same read of each changed log.
+    public func scanSidebar(previous: SidebarSnapshot? = nil) -> SidebarSnapshot {
+        scanSidebar(previous: previous) { try $0.readAll() }
+    }
+
+    func scanSidebar(previous: SidebarSnapshot?, readLog: (Bus) throws -> [Message]) -> SidebarSnapshot {
+        var result = SidebarSnapshot()
+        result.sessions = scan(fileManager: .default) { directory in
+            guard let cfg = try? ChatConfig.load(from: directory) else { return nil }
+            let state = SessionAppState.load(from: directory)
+            let bus = Bus(directory: directory)
+            // Stamp before reading so a concurrent append will invalidate this entry on the next scan.
+            let stamp = LogStamp(bus.logURL)
+            let id = directory.lastPathComponent
+            if let cached = previous?.logs[directory], cached.stamp == stamp, cached.lastSeen == state.lastSeenId {
+                result.logs[directory] = cached
+                result.unread[id] = cached.unread
+                return Self.chatSummary(directory: directory, cfg: cfg, count: cached.count, lastDate: cached.lastDate)
+            }
+            let messages = try? readLog(bus)
+            let count = messages?.count ?? 0
+            let lastDate = messages?.last?.date
+            let unread = state.unreadCount(in: messages ?? [])
+            result.unread[id] = unread
+            if let stamp, messages != nil {
+                result.logs[directory] = LogSummary(stamp: stamp, lastSeen: state.lastSeenId, count: count,
+                                                    lastDate: lastDate, unread: unread)
+            }
+            return Self.chatSummary(directory: directory, cfg: cfg, count: count, lastDate: lastDate)
+        }
+        return result
+    }
+
+    private func scan(fileManager: FileManager, chat: (URL) -> SessionSummary?) -> [SessionSummary] {
         var out: [SessionSummary] = []
         for dir in subdirectories(of: paths.chats, fileManager: fileManager) {
-            if let s = Self.chatSummary(directory: dir, fileManager: fileManager) { out.append(s) }
+            if let s = chat(dir) { out.append(s) }
         }
         for dir in subdirectories(of: paths.runs, fileManager: fileManager) {
             if let s = Self.runSummary(directory: dir, fileManager: fileManager) { out.append(s) }
@@ -58,14 +131,19 @@ public struct SessionStore: Sendable {
     public static func chatSummary(directory: URL, fileManager: FileManager = .default) -> SessionSummary? {
         guard let cfg = try? ChatConfig.load(from: directory) else { return nil }
         let messages = (try? Bus(directory: directory).readAll()) ?? []
+        return chatSummary(directory: directory, cfg: cfg, count: messages.count, lastDate: messages.last?.date)
+    }
+
+    private static func chatSummary(directory: URL, cfg: ChatConfig, count: Int, lastDate: Date?) -> SessionSummary {
         let created = MessageTime.parse(cfg.created)
-        let last = messages.last.flatMap { $0.date } ?? created   // data, not mtimes: copies and syncs must not reorder the list
+        // A branch may be newer than every entry in its inherited history. Ignore filesystem mtimes.
+        let last = [created, lastDate].compactMap { $0 }.max()
         var labels: [String: String] = [:]
         for (name, m) in cfg.members { labels[name] = ChatConfig.splitEffortSuffix(m.label ?? name).label }
         return SessionSummary(id: directory.lastPathComponent, directory: directory, kind: .chat,
                               title: cfg.title ?? titleFromDirectoryName(directory.lastPathComponent),
                               created: created, lastActivity: last, memberOrder: cfg.order, memberLabels: labels,
-                              messageCount: messages.count, score: nil, hasVerdict: false, cwd: cfg.cwd)
+                              messageCount: count, score: nil, hasVerdict: false, cwd: cfg.cwd)
     }
 
     public static func runSummary(directory: URL, fileManager: FileManager = .default) -> SessionSummary? {

@@ -17,9 +17,15 @@ public struct RouterLock: Sendable {
             self.pid = pid; self.host = host; self.owner = owner; self.since = since
         }
 
+        // Older builds used the resolver, which can lowercase the same local
+        // hostname that gethostname() and the CLI preserve in mixed case.
+        fileprivate var isLocal: Bool {
+            host.caseInsensitiveCompare(RouterLock.hostName) == .orderedSame
+        }
+
         /// Whether the process named here still exists. Only meaningful on the machine that wrote it.
         public var isAlive: Bool {
-            guard host == RouterLock.hostName else { return true }   // another machine: assume it is running
+            guard isLocal else { return true }   // another machine: assume it is running
             if pid <= 0 { return false }
             if kill(pid, 0) == 0 { return true }
             return errno == EPERM      // alive but owned by someone else
@@ -27,7 +33,7 @@ public struct RouterLock: Sendable {
 
         public var description: String {
             let who = owner == "cli" ? "the council CLI" : "Open Council"
-            return "\(who) (pid \(pid)\(host == RouterLock.hostName ? "" : " on \(host)"))"
+            return "\(who) (pid \(pid)\(isLocal ? "" : " on \(host)"))"
         }
     }
 
@@ -49,7 +55,13 @@ public struct RouterLock: Sendable {
         self.owner = owner
     }
 
-    nonisolated(unsafe) static let hostName = ProcessInfo.processInfo.hostName
+    // Match chat.py's socket.gethostname(). ProcessInfo.hostName can block the
+    // main thread on network name resolution while we hold the router guard.
+    static let hostName: String = {
+        var buffer = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN) + 1)
+        guard Darwin.gethostname(&buffer, buffer.count - 1) == 0 else { return "localhost" }
+        return buffer.withUnsafeBytes { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }()
 
     /// Who holds the lock, if anyone. A file that cannot be parsed is treated as no lock.
     public func holder() -> Holder? {
@@ -64,7 +76,7 @@ public struct RouterLock: Sendable {
         let guardFD = try openGuard()
         defer { flock(guardFD, LOCK_UN); close(guardFD) }
         if let current = holder(), current.isAlive, !force,
-           !(current.pid == ProcessInfo.processInfo.processIdentifier && current.host == Self.hostName) {
+           !(current.pid == ProcessInfo.processInfo.processIdentifier && current.isLocal) {
             throw LockError.held(current)
         }
         let mine = Holder(pid: ProcessInfo.processInfo.processIdentifier, host: Self.hostName, owner: owner,
@@ -80,7 +92,7 @@ public struct RouterLock: Sendable {
         guard let guardFD = try? openGuard() else { return }
         defer { flock(guardFD, LOCK_UN); close(guardFD) }
         guard let current = holder() else { return }
-        guard current.pid == ProcessInfo.processInfo.processIdentifier, current.host == Self.hostName else { return }
+        guard current.pid == ProcessInfo.processInfo.processIdentifier, current.isLocal else { return }
         try? FileManager.default.removeItem(at: url)
     }
 

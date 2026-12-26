@@ -86,6 +86,7 @@ public struct MemberSupervisor: Sendable {
 
     /// Whether a delivery is in flight for this member (the composer shows it as queued).
     public func hasDeliveryInFlight(for member: String) -> Bool { pending[member] != nil }
+    public func deliveryID(for member: String) -> String? { pending[member]?.delivery.id }
 
     // MARK: the machine
 
@@ -97,26 +98,33 @@ public struct MemberSupervisor: Sendable {
 
     /// Hands `text` to a member and opens a ledger entry for it. `upTo` is the highest bus id the text carries,
     /// so a post from an earlier turn cannot be mistaken for the answer to this one.
-    public mutating func send(_ text: String, to member: String, upTo messageId: Int64, now: Date) -> [Effect] {
-        let delivery = Delivery(member: member, opened: MessageTime.format(now), upToMessageId: messageId,
+    public mutating func send(_ text: String, to member: String, upTo messageId: Int64, now: Date,
+                              deliveryID: String = UUID().uuidString) -> [Effect] {
+        let delivery = Delivery(id: deliveryID, member: member, opened: MessageTime.format(now), upToMessageId: messageId,
                                 text: text)
         pending[member] = Pending(delivery: delivery, text: text, sentAt: now)
         set(member, .prompted(attempts: 1), now: now)
         return [.open(delivery), .paste(member: member, text: text)]
     }
 
-    /// A member posted to the bus. Only a post newer than the delivery counts as its answer.
-    public mutating func posted(member: String, messageId: Int64, now: Date) {
-        guard var p = pending[member], messageId > p.delivery.upToMessageId else { return }
+    /// The ordered chat tail can establish freshness even when clock IDs repeat or go backwards.
+    /// Callers without that guarantee must still pass the original timestamp check.
+    public mutating func posted(member: String, messageId: Int64, now: Date, appendedAfterDelivery: Bool = false) {
+        guard var p = pending[member], appendedAfterDelivery || messageId > p.delivery.upToMessageId else { return }
         p.postId = messageId
         pending[member] = p
     }
 
     public mutating func apply(_ event: MemberEvent, to member: String, now: Date) -> [Effect] {
+        // A hook can reach the tail after process exit or after we gave up. Only a relaunch
+        // should clear the stopped state or dismiss the user's Retry card.
+        let current = state(of: member)
+        guard current != .notRunning, !current.hasGivenUp else { return [] }
         switch event {
         case .started:
-            if case .working = state(of: member) { return [] }   // a mid-turn session event changes nothing
-            if state(of: member) != .ready { set(member, .ready, now: now) }
+            // Codex can report SessionStart alongside its first prompt. Until UserPromptSubmit
+            // arrives the paste still needs an acknowledgement and its retry timer.
+            if !hasStarted(member) { set(member, .ready, now: now) }
             return []
 
         case .turnStarted:
@@ -138,7 +146,8 @@ public struct MemberSupervisor: Sendable {
 
         case .turnEnded:
             if let nudge = nudgeForMissingAnswer(member, now: now) { return nudge }
-            var effects: [Effect] = []
+            // Even if the submit hook was lost, a completed turn releases the terminal.
+            var effects: [Effect] = [.unlock(member: member)]
             effects += closePending(member, at: now)
             set(member, .ready, now: now)
             effects.append(.finished(member: member))
@@ -161,6 +170,7 @@ public struct MemberSupervisor: Sendable {
         case .failed(let message):
             var effects = close(member, outcome: .failed, at: now)
             set(member, .error(reason: message), now: now)
+            effects.append(.unlock(member: member))
             effects.append(.unavailable(member: member))
             return effects
 

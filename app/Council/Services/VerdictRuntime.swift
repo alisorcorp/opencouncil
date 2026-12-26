@@ -275,7 +275,7 @@ final class VerdictRuntime {
     }
 
     private func postNote(_ text: String) {
-        try? Bus(directory: sessionDirectory).append(sender: Message.systemSender, text: text,
+        _ = try? Bus(directory: sessionDirectory).append(sender: Message.systemSender, text: text,
                                                     kind: Message.kindNote, members: sessionConfig.order)
         busTail?.poll()
     }
@@ -469,7 +469,8 @@ final class VerdictRuntime {
         guard let host = hosts[member], host.isRunning else { return }
         host.inputLocked = true
         lockedMembers.insert(member)
-        await host.paste(text)
+        let direct = sessionConfig.members[member]?.backend == "dsh"
+        await host.paste(direct ? VerdictPrompts.directReply(text, name: member) : text)
     }
 
     private func syncStatuses() {

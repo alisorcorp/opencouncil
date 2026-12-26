@@ -53,6 +53,25 @@ final class ChatRouterTests: XCTestCase {
 
     // MARK: routing
 
+    func testChecksCannotSpendTheReplyBudgetOrEnterAConcurrentReaction() {
+        var r = router()
+        r.append([msg("user", "What do you think?")], now: t0)
+        _ = flush(&r)
+        r.append([msg("claude", "First opinion"), msg("deepseek", "Unrelated review @all")],
+                 now: t0, contextOnly: IndexSet(integer: 1))
+        for member in roster {
+            XCTAssertFalse(r.hasPendingDelivery(for: member))
+            r.memberFinished(member)
+        }
+        XCTAssertEqual(r.repliesLeft(for: "deepseek"), 20)
+        let reactions = flush(&r)
+        XCTAssertEqual(recipients(reactions), ["codex", "deepseek"])
+        for case .deliver(_, let text) in reactions {
+            XCTAssertTrue(text.contains("First opinion"))
+            XCTAssertFalse(text.contains("Unrelated review"))
+        }
+    }
+
     func testAUserMessageWithoutMentionsGoesToEveryMember() {
         var r = router()
         r.append([msg("user", "what do you all think?")], now: t0)
@@ -254,6 +273,34 @@ final class ChatRouterTests: XCTestCase {
         r.memberFinished("codex")
         r.memberUnavailable("deepseek")          // stuck on a dialog, or gone
         XCTAssertEqual(Set(reactions(flush(&r, after: 20))), ["claude", "codex"])
+    }
+
+    func testAnEarlierQueuedDeliveryDoesNotBlockReactionsToANewQuestion() {
+        var r = router()
+        r.append([msg("user", "@deepseek an earlier question")], now: t0)
+        r.append([msg("user", "@claude @codex compare notes")], now: t0.addingTimeInterval(1))
+        XCTAssertEqual(recipients(flush(&r, after: 6)), roster)
+        for member in ["claude", "codex"] {
+            r.append([msg(member, "answer")], now: t0.addingTimeInterval(8))
+            r.memberFinished(member)
+        }
+        XCTAssertEqual(reactions(flush(&r, after: 10)), ["claude", "codex"])
+    }
+
+    func testReactionsFollowBusOrderEvenWhenTimestampsCollideOrGoBackwards() {
+        var old = msg("claude", "old reply")
+        old.id = 100
+        var r = ChatRouter(members: roster, budget: 20, history: [old])
+        let question = msg("user", "go")
+        r.append([question], now: t0)
+        _ = flush(&r)
+        var answer = msg("claude", "same timestamp")
+        answer.id = question.id
+        r.append([answer], now: t0.addingTimeInterval(6))
+        for member in roster { r.memberFinished(member) }
+        let text = recipientText(flush(&r, after: 10), "codex")
+        XCTAssertTrue(text?.contains("same timestamp") == true)
+        XCTAssertFalse(text?.contains("old reply") == true)
     }
 
     func testAMemberPulledBackInByAMentionIsNotAskedToReact() {

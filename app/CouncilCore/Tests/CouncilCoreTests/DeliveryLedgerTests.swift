@@ -62,6 +62,37 @@ final class DeliveryLedgerTests: XCTestCase {
         XCTAssertTrue(ledger.open().isEmpty)
     }
 
+    func testACrashMidCharacterDoesNotHideOrphansOrSwallowTheirCloseRecord() throws {
+        let (ledger, dir) = try ledger()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let d = Delivery(id: "a", member: "codex", opened: "t0", upToMessageId: 1, text: "unfinished")
+        try ledger.open(d)
+        var bytes = try Data(contentsOf: ledger.url)
+        bytes.append(contentsOf: [0x7B, 0x22, 0xE2, 0x82]) // a JSON string cut off mid-UTF-8
+        try bytes.write(to: ledger.url)
+
+        XCTAssertEqual(try ledger.closeOrphans(at: "t1"), [d])
+        XCTAssertEqual(ledger.all().first?.outcome, .interrupted)
+        XCTAssertTrue(try ledger.closeOrphans(at: "t2").isEmpty)
+        XCTAssertTrue(try Data(contentsOf: ledger.url).starts(with: bytes), "the ledger remains append-only")
+    }
+
+    func testCloseFindsTheLastAttemptThroughInterleavedRecordsAndAnUnterminatedTail() throws {
+        let (ledger, dir) = try ledger()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let text = String(repeating: "question\n", count: 10000)
+        try ledger.open(Delivery(id: "a", member: "codex", opened: "t0", upToMessageId: 1, text: text))
+        try ledger.attempt(id: "a", attempts: 2)
+        try ledger.open(Delivery(id: "b", member: "claude", opened: "t1", upToMessageId: 2))
+        try Data(contentsOf: ledger.url).dropLast().write(to: ledger.url)
+        try ledger.close(id: "a", outcome: .posted, postId: 3, at: "t2")
+        let closed = try XCTUnwrap(ledger.all().first)
+        XCTAssertEqual(closed.attempts, 2)
+        XCTAssertEqual(closed.text, text)
+        XCTAssertEqual(closed.postId, 3)
+        XCTAssertEqual(ledger.open().map(\.id), ["b"])
+    }
+
     func testOutcomesForOneMemberCanBeCounted() throws {
         let (ledger, dir) = try ledger()
         defer { try? FileManager.default.removeItem(at: dir) }

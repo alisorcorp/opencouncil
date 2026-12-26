@@ -40,6 +40,18 @@ final class RouterLockTests: XCTestCase {
         XCTAssertEqual(holder.pid, ProcessInfo.processInfo.processIdentifier)
     }
 
+    func testLegacyHostCasingStillRespectsProcessLiveness() throws {
+        let host = RouterLock.hostName
+        let legacy = host == host.lowercased() ? host.uppercased() : host.lowercased()
+        let lock = RouterLock(directory: dir)
+        try write(RouterLock.Holder(pid: 1, host: legacy, owner: "app", since: "2026-09-10T22:00:00"))
+        XCTAssertThrowsError(try lock.acquire())
+        try write(RouterLock.Holder(pid: deadPID(), host: legacy, owner: "app", since: "2026-09-10T22:00:00"))
+        XCTAssertEqual(try lock.acquire().host, host)
+        lock.release()
+        XCTAssertNil(lock.holder())
+    }
+
     func testALiveLockCanBeTakenOverOnlyOnPurpose() throws {
         try write(RouterLock.Holder(pid: 1, host: RouterLock.hostName, owner: "cli", since: "2026-09-10T22:00:00"))
         let lock = RouterLock(directory: dir)
@@ -114,7 +126,11 @@ final class RouterLockTests: XCTestCase {
         RouterLock(directory: dir).release()
         let taken = try python(root, "chat.acquire_router_lock(pathlib.Path(sys.argv[1]))")
         XCTAssertEqual(taken.status, 0, taken.err)
-        XCTAssertEqual(RouterLock(directory: dir).holder()?.owner, "cli")
+        let cli = try XCTUnwrap(RouterLock(directory: dir).holder())
+        XCTAssertEqual(cli.owner, "cli")
+        XCTAssertEqual(cli.host, RouterLock.hostName, "the app and CLI must agree which locks are local")
+        XCTAssertFalse(cli.isAlive, "the CLI process exited, so its local lock is stale")
+        XCTAssertNoThrow(try RouterLock(directory: dir).acquire())
     }
 
     private func python(_ root: URL, _ code: String) throws -> (status: Int32, err: String) {

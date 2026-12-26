@@ -68,9 +68,7 @@ struct NewVerdictSheet: View {
                 } footer: {
                     // Claude Code asks whether you trust a folder the first time it runs in one, and answers
                     // "No, exit" by default — a run given a folder of its own would stop on that every time.
-                    Text("Every member answers this on its own, without seeing the others. They run in the "
-                         + "folder above; pick one you have used them in before, or they will ask whether you "
-                         + "trust it.")
+                    Text("Members answer independently. Choose a familiar folder to avoid first-time trust prompts.")
                         .font(Typography.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -115,6 +113,7 @@ struct NewVerdictSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
 
             if let error {
                 Text(error).font(Typography.callout).foregroundStyle(Palette.vermilion)
@@ -124,14 +123,18 @@ struct NewVerdictSheet: View {
             HStack {
                 Text(summary).font(Typography.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction)
                 Button("Ask the council", action: create)
+                    .buttonStyle(MintButtonStyle())
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canCreate)
             }
             .padding(.horizontal, 22).padding(.vertical, 16)
         }
-        .frame(width: 560)
+        .frame(width: 560, height: min(710, (NSScreen.main?.visibleFrame.height ?? 800) - 96))
+        .font(Typography.body)
+        .background(Palette.surface)
+        .tint(Palette.accent)
         .onAppear(perform: load)
     }
 
@@ -156,7 +159,7 @@ struct NewVerdictSheet: View {
             if let last = SheetMemory.load(SheetMemory.Verdict.self, key: SheetMemory.verdictKey) {
                 let offered = SheetMemory.stillOffered(last.members, in: cfg)
                 if offered.count >= 2 { selected = Set(offered) }
-                if cfg.members[last.moderator]?.isAvailable == true { moderator = last.moderator }
+                if let saved = SheetMemory.stillOffered([last.moderator], in: cfg).first { moderator = saved }
                 if (1...4).contains(last.rounds) { rounds = last.rounds }
                 anonymous = last.anonymous
             }

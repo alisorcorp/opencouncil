@@ -25,6 +25,14 @@ final class TerminalHost: LocalProcessTerminalView {
     private(set) var hasExited = false
     var onExit: ((TerminalHost, Int32?) -> Void)?
 
+    /// SwiftTerm can replace a row on scroll or edit it in place. Check both before reusing its text.
+    private struct CachedRow {
+        weak var line: BufferLine?
+        let generation: UInt64
+        let text: String
+    }
+    private var cachedRows: [CachedRow?] = []
+
     static let pasteStart: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x30, 0x7e]   // ESC [ 200 ~
     static let pasteEnd: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x31, 0x7e]     // ESC [ 201 ~
     /// Hosts get a real size before any container shows them, so the pty starts with a sane grid.
@@ -40,7 +48,9 @@ final class TerminalHost: LocalProcessTerminalView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("TerminalHost is created in code") }
 
-    var isRunning: Bool { process.running }
+    // SwiftTerm calls processTerminated before it clears running. The exit callback already needs to
+    // know whether this was the last live member when deciding what to persist.
+    var isRunning: Bool { !hasExited && process.running }
     var pid: pid_t { process.shellPid }
 
     func launch(_ plan: LaunchPlan) {
@@ -52,14 +62,14 @@ final class TerminalHost: LocalProcessTerminalView {
     }
 
     /// SIGTERM to the child. SwiftTerm stops watching the process on `terminate`, so the exit is recorded here.
-    func stop() {
+    func stop(grace: Duration = .seconds(5)) {
         guard !hasExited else { return }
         let wasRunning = isRunning
         let child = pid
         terminate()
         hasExited = true
         exitStatus = wasRunning ? 128 + SIGTERM : exitStatus
-        Self.reap(child)
+        Self.reap(child, grace: grace)
         onExit?(self, exitStatus)
     }
 
@@ -69,22 +79,23 @@ final class TerminalHost: LocalProcessTerminalView {
     /// accumulate across stop/start. Reaping is unconditional rather than gated on `isRunning`, because a pty
     /// that has already reported EOF leaves the flag clear while the exit is still unclaimed.
     ///
-    /// SIGKILL after `grace`: a member that ignores SIGTERM must not hold this thread, and `waitpid` only
-    /// reports 0 for a child that is still ours, so the escalation cannot reach a reused pid. Giving up at
-    /// `patience` leaves things exactly as they were before.
-    nonisolated static func reap(_ pid: pid_t, grace: TimeInterval = 5, patience: TimeInterval = 10) {
+    /// Let a slow shutdown suspend a task instead of tying up a worker thread. Only escalate on a zero
+    /// waitpid result (still our child). Even after SIGKILL the kernel may take time to report the exit.
+    private nonisolated static func reap(_ pid: pid_t, grace: Duration) {
         guard pid > 0 else { return }
-        DispatchQueue.global(qos: .utility).async {
-            let killAt = Date().addingTimeInterval(grace)
-            let giveUpAt = Date().addingTimeInterval(patience)
+        Task.detached(priority: .utility) {
+            let killAt = ContinuousClock.now + grace
             var killed = false
             var status: Int32 = 0
             while true {
-                if waitpid(pid, &status, WNOHANG) != 0 { return }   // reaped, or already gone
-                let now = Date()
-                if now >= giveUpAt { return }
-                if !killed, now >= killAt { kill(pid, SIGKILL); killed = true }
-                usleep(20_000)
+                let result = waitpid(pid, &status, WNOHANG)
+                if result == -1 && errno == EINTR { continue }
+                guard result == 0 else { return }
+                if !killed, ContinuousClock.now >= killAt {
+                    kill(pid, SIGKILL)
+                    killed = true
+                }
+                try? await Task.sleep(for: .milliseconds(killed ? 200 : 50))
             }
         }
     }
@@ -100,6 +111,12 @@ final class TerminalHost: LocalProcessTerminalView {
     /// Delivers `text` as one paste and, when `submit`, presses Enter after `submitDelay` so the TUI has
     /// consumed the paste before it sees the key. Callers manage `inputLocked` around the whole delivery.
     func paste(_ text: String, submit: Bool = true, submitDelay: Duration = .milliseconds(150)) async {
+        // Frame ACP deliveries separately from keys typed into an approval dialog.
+        // JSON escapes newlines and terminal control bytes even in pasted code.
+        if plan?.usesACP == true, submit {
+            if let data = try? JSONEncoder().encode(text) { write([0x1e] + data + [0x0a]) }
+            return
+        }
         var bytes: [UInt8] = []
         let bracketed = terminal.bracketedPasteMode
         if bracketed { bytes += Self.pasteStart }
@@ -117,15 +134,30 @@ final class TerminalHost: LocalProcessTerminalView {
         return now.timeIntervalSince(last) >= seconds
     }
 
-    /// The last non-empty lines of the visible screen, oldest first.
+    /// Drop trailing empty rows, then return up to `count` visible rows, including any interior blanks.
     func recentLines(_ count: Int = 20) -> [String] {
+        guard count > 0 else { return [] }
         let t = getTerminal()
+        if cachedRows.count != t.rows { cachedRows = Array(repeating: nil, count: t.rows) }
         var lines: [String] = []
-        for row in 0..<t.rows {
-            lines.append(t.getLine(row: row)?.translateToString(trimRight: true) ?? "")
+        lines.reserveCapacity(min(count, t.rows))
+        for row in (0..<t.rows).reversed() {
+            let text: String
+            if let line = t.getLine(row: row) {
+                if let cached = cachedRows[row], cached.line === line, cached.generation == line.generation {
+                    text = cached.text
+                } else {
+                    text = line.translateToString(trimRight: true)
+                    cachedRows[row] = CachedRow(line: line, generation: line.generation, text: text)
+                }
+            } else {
+                text = ""
+            }
+            if lines.isEmpty && text.isEmpty { continue }
+            lines.append(text)
+            if lines.count == count { break }
         }
-        while let last = lines.last, last.isEmpty { lines.removeLast() }
-        return Array(lines.suffix(count))
+        return lines.reversed()
     }
 
     // MARK: SwiftTerm overrides

@@ -17,6 +17,7 @@ struct MemberLaunchEnvironment: Sendable {
                      processEnvironment: [String: String] = ProcessInfo.processInfo.environment,
                      bundle: Bundle = .main) -> MemberLaunchEnvironment {
         var tools = ToolLocations(shell: shell)
+        tools.dshBridge = bundle.url(forResource: "dsh-council", withExtension: "mjs", subdirectory: "Resources")
         let fake = processEnvironment[fakeFlag] == "1"
         if fake {
             tools.redirectTerminalBackends(to: paths.root.appendingPathComponent("app/Tools/fake-member.py"))

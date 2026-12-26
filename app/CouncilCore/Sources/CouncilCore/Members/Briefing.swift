@@ -89,11 +89,41 @@ public enum Briefing {
 
     /// The opening briefing. `resumeDirectory` adds the "read the transcript first" bullet for a resumed chat.
     public static func briefing(name: String, members: [String], cwd: String, resumeDirectory: URL? = nil,
-                                pinnedIdentity: Bool = true) -> String {
+                                pinnedIdentity: Bool = true, directReply: Bool = false, writer: String? = nil,
+                                branch: BranchOrigin? = nil) -> String {
         let others = members.filter { $0 != name }
+        var role = ""
+        if let writer {
+            if writer == name {
+                role = "\n- You are the only writer. Make project edits only when requested. " +
+                    "When ready for review, say which files changed and what you verified."
+            } else {
+                role = "\n- You are a read-only reviewer. Only \(writer) may edit the project. " +
+                    "Inspect the actual files and changes independently. Report specific issues with file and line references. " +
+                    "Suggest fixes in chat. Do not edit files, request write access or delegate edits."
+            }
+        }
+        if directReply {
+            let peers = others.map { "@" + $0 }.joined(separator: ", ")
+            var text = """
+            You are @\(name) in a shared council chat with @user\(peers.isEmpty ? "" : " and " + peers).
+            Council posts your final answer automatically. Do not run council post.
+            Keep replies concise. Address a peer with @name only if you want a reply.
+            Use your tools when needed. Use mcp__web__web_search for web searches and cite sources.
+            If asked to wrap up, give your conclusion without mentions.
+            """
+            if let branch {
+                text += branch.guidance(in: resumeDirectory)
+            } else if let dir = resumeDirectory {
+                text += "\nThis chat is resuming. If you need prior context, the transcript is at \(dir.path)/transcript.md."
+            }
+            return text + role + "\nGive a one-line hello without @mentions to confirm you’re connected."
+        }
         var resume = ""
-        if let dir = resumeDirectory { resume += fill(resumeTemplate, ["cdir": dir.path]) }
+        if let branch { resume += branch.guidance(in: resumeDirectory) }
+        else if let dir = resumeDirectory { resume += fill(resumeTemplate, ["cdir": dir.path]) }
         if pinnedIdentity { resume += fill(pinnedIdentityNote, ["name": name]) }
+        resume += role
         return fill(briefingTemplate, [
             "name": name,
             "others": others.joined(separator: ", "),
@@ -108,8 +138,13 @@ public enum Briefing {
     }
 
     /// One delivery: the new messages a member has not seen, wrapped in the posting instructions.
-    public static func delivery(name: String, messages: [Message], wrapping: Bool = false) -> String {
-        fill(deliveryTemplate, [
+    public static func delivery(name: String, messages: [Message], wrapping: Bool = false,
+                                directReply: Bool = false) -> String {
+        if directReply {
+            return "New council chat messages (you are \(name)):\n\n" + formatLines(messages, me: name)
+                + "\n\nAnswer directly. Council posts your final answer automatically." + (wrapping ? wrapNote : "")
+        }
+        return fill(deliveryTemplate, [
             "name": name,
             "lines": formatLines(messages, me: name),
             "wrap": wrapping ? wrapNote : "",
@@ -117,8 +152,12 @@ public enum Briefing {
     }
 
     /// One reaction pass: what the other members said since the user's message.
-    public static func reaction(name: String, messages: [Message]) -> String {
-        fill(reactionTemplate, ["name": name, "lines": formatLines(messages, me: name)])
+    public static func reaction(name: String, messages: [Message], directReply: Bool = false) -> String {
+        if directReply {
+            return "The others have replied (you are \(name)):\n\n" + formatLines(messages, me: name)
+                + "\n\nAdd only a disagreement, correction or new point. Otherwise respond exactly [NO_REPLY]."
+        }
+        return fill(reactionTemplate, ["name": name, "lines": formatLines(messages, me: name)])
     }
 
     /// `format_lines` in chat.py: `[sender → @mentions] text`, notes skipped, the member's own name shown as "you".

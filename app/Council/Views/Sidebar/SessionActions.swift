@@ -110,6 +110,6 @@ struct SessionActions: View {
             return
         }
         guard let config = try? ChatConfig.load(from: session.directory) else { return }
-        try? live.start(summary: session, config: config, resume: resume)
+        _ = try? live.start(summary: session, config: config, resume: resume)
     }
 }

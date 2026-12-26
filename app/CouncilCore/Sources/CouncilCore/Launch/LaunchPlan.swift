@@ -6,17 +6,20 @@ public struct ToolLocations: Sendable, Equatable {
     public var codex: URL?
     public var pi: URL?
     public var kimi: URL?
+    public var dsh: URL?
+    public var dshBridge: URL?
+    private(set) var redirected = false
     public var council: URL?
 
-    public init(claude: URL? = nil, codex: URL? = nil, pi: URL? = nil, kimi: URL? = nil, council: URL? = nil) {
-        self.claude = claude; self.codex = codex; self.pi = pi; self.kimi = kimi; self.council = council
+    public init(claude: URL? = nil, codex: URL? = nil, pi: URL? = nil, kimi: URL? = nil, dsh: URL? = nil, council: URL? = nil) {
+        self.claude = claude; self.codex = codex; self.pi = pi; self.kimi = kimi; self.dsh = dsh; self.council = council
     }
 
     public init(shell: ShellEnvironment) {
         // kimi installs to ~/.kimi-code/bin and puts itself on PATH from `.zshrc`, which only an *interactive*
         // shell reads — `ShellEnvironment` tries an interactive login shell first for exactly this reason.
         self.init(claude: shell.which("claude"), codex: shell.which("codex"), pi: shell.which("pi"),
-                  kimi: shell.which("kimi"), council: shell.which("council"))
+                  kimi: shell.which("kimi"), dsh: shell.which("dsh"), council: shell.which("council"))
     }
 
     public func executable(for backend: CouncilConfig.Backend) -> URL? {
@@ -25,6 +28,7 @@ public struct ToolLocations: Sendable, Equatable {
         case .codex: return codex
         case .pi: return pi
         case .kimi: return kimi
+        case .dsh: return dsh
         case .openai: return nil
         }
     }
@@ -36,12 +40,14 @@ public struct ToolLocations: Sendable, Equatable {
     /// keeping its real CLI. That is how kimi came to be left out, so `COUNCIL_FAKE_MEMBERS=1` launched the
     /// real `kimi` and spent the user's subscription during runs whose whole purpose was to spend nothing.
     public mutating func redirectTerminalBackends(to executable: URL) {
+        redirected = true
         for backend in CouncilConfig.Backend.allCases {
             switch backend {
             case .claude: claude = executable
             case .codex: codex = executable
             case .pi: pi = executable
             case .kimi: kimi = executable
+            case .dsh: dsh = executable
             case .openai: break          // a direct HTTP client; there is no terminal to redirect
             }
         }
@@ -59,16 +65,17 @@ public struct MemberLaunchSpec: Sendable, Equatable {
     /// The model id from `council.toml`, for backends the app names it on the command line (claude, kimi).
     /// Empty means "whatever the CLI is configured to use".
     public var model: String
+    public var provider: String?
 
-    public init(name: String, backend: CouncilConfig.Backend, chatArgs: [String], model: String = "") {
-        self.name = name; self.backend = backend; self.chatArgs = chatArgs; self.model = model
+    public init(name: String, backend: CouncilConfig.Backend, chatArgs: [String], model: String = "", provider: String? = nil) {
+        self.name = name; self.backend = backend; self.chatArgs = chatArgs; self.model = model; self.provider = provider
     }
 
     /// From a chat's `config.json` member entry, as chat.py `build_members` wrote it (`chat_args` already
     /// include the effort flags and, for pi, `--provider/--model`).
     public init?(name: String, member: ChatConfig.Member) {
         guard let b = member.backend.flatMap(CouncilConfig.Backend.init(rawValue:)), b.isTerminalBackend else { return nil }
-        self.init(name: name, backend: b, chatArgs: member.chatArgs ?? [], model: member.model ?? "")
+        self.init(name: name, backend: b, chatArgs: member.chatArgs ?? [], model: member.model ?? "", provider: member.provider)
     }
 }
 
@@ -89,17 +96,20 @@ public struct LaunchContext: Sendable {
     public var effort: String?
     /// Resume this CLI session instead of starting a new one.
     public var resumeSessionId: String?
+    /// The only member allowed to edit the project in a one-writer chat.
+    public var writer: String?
     /// Injected for tests; the app passes nothing and gets a fresh UUID.
     public var newSessionId: @Sendable () -> String
 
     public init(sessionDir: URL, cwd: URL, baseEnvironment: [String: String], tools: ToolLocations,
                 claudeSettingsFile: URL? = nil, piExtension: URL? = nil, kimiHome: URL? = nil,
-                effort: String? = nil, resumeSessionId: String? = nil,
+                effort: String? = nil, resumeSessionId: String? = nil, writer: String? = nil,
                 newSessionId: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }) {
         self.sessionDir = sessionDir; self.cwd = cwd; self.baseEnvironment = baseEnvironment; self.tools = tools
         self.claudeSettingsFile = claudeSettingsFile; self.piExtension = piExtension
         self.kimiHome = kimiHome; self.effort = effort
         self.resumeSessionId = resumeSessionId; self.newSessionId = newSessionId
+        self.writer = writer
     }
 }
 
@@ -113,6 +123,8 @@ public struct LaunchPlan: Sendable, Equatable {
     /// The CLI session id this launch uses (pre-assigned for Claude Code and pi; Codex reports its own).
     public var sessionId: String?
     public var isResume: Bool
+    /// Scripted stand-ins for DSH use the same terminal paste as all other fake members.
+    public var usesACP: Bool = false
 
     public init(backend: CouncilConfig.Backend, executable: URL, arguments: [String], environment: [String: String],
                 currentDirectory: URL, sessionId: String? = nil, isResume: Bool = false) {
@@ -127,10 +139,12 @@ public struct LaunchPlan: Sendable, Equatable {
 public enum LaunchError: Error, LocalizedError, Equatable {
     case toolMissing(CouncilConfig.Backend)
     case unsupportedBackend(String)
+    case missingHarnessBridge
 
     public var errorDescription: String? {
         switch self {
         case .toolMissing(let b): return "\(b.rawValue) is not installed or not on your PATH"
+        case .missingHarnessBridge: return "The DeepSeek Harness adapter is missing from Council.app."
         case .unsupportedBackend(let b): return "\(b) members cannot run in the app"
         }
     }
@@ -153,7 +167,11 @@ public enum LaunchPlanner {
     }
 
     public static func plan(member: MemberLaunchSpec, context: LaunchContext) throws -> LaunchPlan {
-        guard let exe = context.tools.executable(for: member.backend) else { throw LaunchError.toolMissing(member.backend) }
+        guard var exe = context.tools.executable(for: member.backend) else { throw LaunchError.toolMissing(member.backend) }
+        let reviewing = context.writer.map { $0 != member.name } ?? false
+        // A saved chat can contain arbitrary CLI switches (including old unattended modes).
+        // Rebuild reviewer flags from the member's model and effort on every launch and resume.
+        let chatArgs = reviewing ? ReviewerAccess.arguments(for: member, effort: context.effort) : member.chatArgs
         var env = context.baseEnvironment
         env["COUNCIL_CHAT"] = context.sessionDir.path
         env["COUNCIL_AS"] = member.name
@@ -174,7 +192,7 @@ public enum LaunchPlanner {
         switch member.backend {
         case .claude:
             env["CLAUDE_CODE_FORCE_SYNC_OUTPUT"] = "1"
-            args = member.chatArgs
+            args = chatArgs
             // Nothing else carries the model: the settings file is a copy of the user's own, `model` key and
             // all, so without this a model named in council.toml changed the member's label and nothing else.
             if !member.model.isEmpty { args += ["--model", member.model] }
@@ -197,7 +215,7 @@ public enum LaunchPlanner {
                 args += ["--session-id", id]
             }
         case .codex:
-            var flags = member.chatArgs
+            var flags = chatArgs
             flags += HookConfig.codexOverrides(councilExecutable: context.tools.councilCommand)
             // The trust override does **not** suppress Codex's "Do you trust the contents of this directory?"
             // dialog — measured against codex-cli 0.154.0 on a folder no config trusted, with `--yolo` and
@@ -206,12 +224,16 @@ public enum LaunchPlanner {
             // thing for a trust gate to do. It is left here because it costs nothing and a later version may
             // honour it; what actually carries the user through is the card the app raises, which names the
             // dialog and says to answer it in the member's terminal.
-            flags += ["-c", "projects.\"\(context.cwd.path)\".trust_level=\"trusted\"",
-                      "-c", "check_for_update_on_startup=false"]
+            if !reviewing {
+                flags += ["-c", "projects.\"\(context.cwd.path)\".trust_level=\"trusted\""]
+            }
+            flags += ["-c", "check_for_update_on_startup=false"]
             // Same reason as Claude Code above: `council post` writes to the chat directory, which a
             // workspace-write sandbox would refuse because it is outside the working folder. Naming it as a
             // writable root buys posting and nothing else.
-            flags += ["-c", "sandbox_workspace_write.writable_roots=[\"\(context.sessionDir.path)\"]"]
+            if !reviewing {
+                flags += ["-c", "sandbox_workspace_write.writable_roots=[\"\(context.sessionDir.path)\"]"]
+            }
             // The hooks above are the app's own; without this Codex stops at a "Hooks need review" dialog on every launch.
             flags += ["--dangerously-bypass-hook-trust"]
             if let id = resumeId {
@@ -220,7 +242,7 @@ public enum LaunchPlanner {
                 args = flags
             }
         case .pi:
-            args = member.chatArgs.filter { $0 != "--no-session" }
+            args = chatArgs.filter { $0 != "--no-session" }
             let id = resumeId ?? context.newSessionId()
             sessionId = id
             args += ["--session-id", id]
@@ -231,7 +253,7 @@ public enum LaunchPlanner {
             // linked rather than copied, and the working folder pre-trusted so no trust dialog is ever raised.
             if let home = context.kimiHome { env["KIMI_CODE_HOME"] = home.path }
             if let effort = context.effort, let level = kimiEffort(effort) { env["KIMI_MODEL_EFFORT"] = level }
-            args = member.chatArgs
+            args = chatArgs
             if !member.model.isEmpty { args += ["--model", member.model] }
             // As above: the chat directory is where a reply is written, and it is not the working folder.
             args += ["--add-dir", context.sessionDir.path]
@@ -243,10 +265,25 @@ public enum LaunchPlanner {
             } else {
                 sessionId = nil
             }
+        case .dsh:
+            // ACP is a stdio protocol. The bundled adapter hosts one persistent session
+            // and posts its final text, so the model needs no write access to the bus.
+            if !context.tools.redirected {
+                guard let bridge = context.tools.dshBridge else { throw LaunchError.missingHarnessBridge }
+                args = ["node", bridge.path, exe.path, context.tools.councilCommand,
+                        member.provider ?? "openrouter", member.model]
+                exe = URL(fileURLWithPath: "/usr/bin/env")
+                env["DSH_PERMISSION_MODE"] = reviewing ? "read-only" : "workspace-write"
+                env["DSH_TELEMETRY_DISABLED"] = "1"
+            }
+            if let id = resumeId { args += ["--resume", id] }
         case .openai:
             throw LaunchError.unsupportedBackend(member.backend.rawValue)
         }
-        return LaunchPlan(backend: member.backend, executable: exe, arguments: args, environment: env,
-                          currentDirectory: context.cwd, sessionId: sessionId, isResume: isResume)
+        var plan = LaunchPlan(backend: member.backend, executable: exe, arguments: args, environment: env,
+                              currentDirectory: context.cwd, sessionId: sessionId, isResume: isResume)
+        plan.usesACP = member.backend == .dsh && !context.tools.redirected
+        if reviewing { try ReviewerAccess.protect(&plan, context: context) }
+        return plan
     }
 }

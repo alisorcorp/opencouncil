@@ -11,7 +11,6 @@
 set -e
 cd "$(dirname "$0")/../../.."          # repo root
 ROOT_REPO="$PWD"
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode-beta.app/Contents/Developer}"
 DERIVED="${DERIVED:-$ROOT_REPO/app/.build/DerivedData}"
 APP="$DERIVED/Build/Products/Debug/Council.app/Contents/MacOS/Council"
 WORK="${WORK:-$(mktemp -d /private/tmp/council-flows.XXXXXX)}"
@@ -166,6 +165,22 @@ run_happy() {
   drive "$chat" 40
   check "$chat" "len(deliveries) >= 4 and set(outcomes) == {'posted'}" "every delivery ends posted"
   check "$chat" "not notes" "no notes: nothing went missing"
+}
+
+run_dsh() {
+  echo "DeepSeek Harness: use the fake terminal for both startup and delivery"
+  chat=$(new_chat dsh)
+  python3 - "$chat/config.json" <<'PYDSH'
+import json, sys, tomllib
+cfg = json.load(open(sys.argv[1]))
+member = tomllib.load(open("council.toml", "rb"))["app"]["members"]["deepseek"]
+cfg.update(members={"deepseek": dict(member, name="deepseek")}, order=["deepseek"])
+json.dump(cfg, open(sys.argv[1], "w"))
+PYDSH
+  drive "$chat" 40
+  check "$chat" "len(deliveries) == 2 and set(outcomes) == {'posted'}" "briefing and reply both arrived"
+  check "$chat" "all('council post --as' not in d['text'] for d in deliveries)" "DSH receives direct-reply prompts"
+  check "$chat" "all(m['from'] == 'deepseek' for m in posts) and len(posts) == 2" "one reply per turn"
 }
 
 run_nopost() {
@@ -543,7 +558,7 @@ run_retryfailed() {
         "claude answers again after the retry"
   check "$chat" "any(m['from'] == 'codex' for m in bus if m.get('kind') != 'note')" "codex was unaffected throughout"
 }
-for scenario in ${*:-happy nopost unreadable reopened deaf crash slowstart nostart interrupted resumefails blocked permission trust \
+for scenario in ${*:-happy dsh nopost unreadable reopened deaf crash slowstart nostart interrupted resumefails blocked permission trust \
                      slots retryfailed verdict verdictrounds verdictsilent verdictnudged verdictunreadable verdictmoderatorunreadable verdictanon verdictresume \
                      verdictmoderatorretry}; do
   "run_$scenario"

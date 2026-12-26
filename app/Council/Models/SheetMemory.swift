@@ -16,6 +16,7 @@ enum SheetMemory {
         var members: [String]
         var effort: String
         var budget: Int
+        var writer: String? = nil
     }
 
     struct Verdict: Codable, Equatable {
@@ -43,6 +44,6 @@ enum SheetMemory {
     /// is gone entirely, and the caller keeps council.toml's answer rather than opening a sheet with nothing
     /// ticked and a disabled button.
     static func stillOffered(_ remembered: [String], in config: CouncilConfig) -> [String] {
-        remembered.filter { config.members[$0]?.isAvailable ?? false }
+        config.proposedMembers(remembered).filter { config.members[$0]?.isAvailable ?? false }
     }
 }

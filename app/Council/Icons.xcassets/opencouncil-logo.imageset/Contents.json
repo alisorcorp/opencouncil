@@ -1,9 +1,8 @@
 {
   "images": [
     {
-      "filename": "opencouncil-logo-light@2x.png",
-      "idiom": "universal",
-      "scale": "2x"
+      "filename": "council-light.svg",
+      "idiom": "universal"
     },
     {
       "appearances": [
@@ -12,13 +11,16 @@
           "value": "dark"
         }
       ],
-      "filename": "opencouncil-logo-dark@2x.png",
-      "idiom": "universal",
-      "scale": "2x"
+      "filename": "council-dark.svg",
+      "idiom": "universal"
     }
   ],
   "info": {
     "author": "xcode",
     "version": 1
+  },
+  "properties": {
+    "preserves-vector-representation": true,
+    "template-rendering-intent": "original"
   }
 }

@@ -6,7 +6,9 @@ import AppKit
 /// `ATSApplicationFontsPath` entry goes missing: the app just renders in the system font. These tests fail instead.
 final class TypographyTests: XCTestCase {
     func testBundledDisplayFontIsRegistered() {
-        XCTAssertTrue(Typography.isAvailable, "Figtree is not registered; check Resources/Fonts and ATSApplicationFontsPath")
+        XCTAssertNotNil(Bundle.main.url(forResource: "GolosText-VariableFont_wght", withExtension: "ttf",
+                                       subdirectory: "Resources/Fonts"))
+        XCTAssertTrue(Typography.isAvailable, "Check Resources/Fonts and ATSApplicationFontsPath for Golos Text")
     }
 
     func testWeightsResolveToDistinctFaces() {
@@ -27,8 +29,8 @@ final class TypographyTests: XCTestCase {
     /// Every weight has to resolve to the bundled face; a typo in the family name would silently fall back to
     /// the system font, which is exactly the regression these tests exist to catch.
     func testEveryWeightResolvesToTheBundledFace() {
-        for weight in [Typography.Weight.light, .regular, .medium, .semibold, .bold, .extraBold, .black] {
-            XCTAssertEqual(Typography.nsFont(13, weight)?.familyName, Typography.family, "\(weight)")
+        for weight in Typography.Weight.allCases {
+            XCTAssertEqual(Typography.nsFont(13, weight)?.familyName, "Golos Text", "\(weight)")
         }
     }
 
@@ -37,8 +39,10 @@ final class TypographyTests: XCTestCase {
         XCTAssertEqual(width("111", in: font), width("000", in: font), accuracy: 0.01)
     }
 
-    func testLicenceShipsWithTheFont() {
-        XCTAssertNotNil(Bundle.main.url(forResource: "OFL", withExtension: "txt", subdirectory: "Resources/Fonts"),
-                        "SIL OFL requires the licence to travel with the font")
+    func testLicenceShipsWithTheFont() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "OFL", withExtension: "txt", subdirectory: "Resources/Fonts"))
+        let licence = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(licence.contains("Golos Text Project Authors"))
+        XCTAssertTrue(licence.contains("SIL Open Font License"))
     }
 }

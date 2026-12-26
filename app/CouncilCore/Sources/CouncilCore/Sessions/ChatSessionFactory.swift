@@ -15,6 +15,7 @@ public struct ChatSessionFactory: Sendable {
 
     public enum CreateError: Error, LocalizedError, Equatable {
         case noMembers
+        case invalidWriter
         case unknownMember(String)
         case reservedName(String)
         case unavailable(String)
@@ -24,6 +25,7 @@ public struct ChatSessionFactory: Sendable {
         public var errorDescription: String? {
             switch self {
             case .noMembers: return "Pick at least one member."
+            case .invalidWriter: return "Choose one writer and at least one other member to review."
             case .unknownMember(let n): return "\(n) is not in council.toml."
             case .reservedName(let n): return "\"\(n)\" is a reserved name."
             case .unavailable(let n): return "\(n) cannot run in the app (its backend has no terminal)."
@@ -40,8 +42,13 @@ public struct ChatSessionFactory: Sendable {
     /// and repoints `chats/current` at it. Returns the new directory.
     @discardableResult
     public func create(title: String, members: [String], cwd: URL, budget: Int? = nil, effort: String? = nil,
-                       now: Date = Date()) throws -> URL {
+                       writer: String? = nil, now: Date = Date()) throws -> URL {
         guard !members.isEmpty else { throw CreateError.noMembers }
+        if let writer {
+            guard members.contains(writer), members.count >= 2, Set(members).count == members.count else {
+                throw CreateError.invalidWriter
+            }
+        }
         for name in members {
             guard let member = config.members[name] else { throw CreateError.unknownMember(name) }
             if Self.reserved.contains(name) { throw CreateError.reservedName(name) }
@@ -61,7 +68,7 @@ public struct ChatSessionFactory: Sendable {
         try fm.createDirectory(at: dir.appendingPathComponent("status"), withIntermediateDirectories: true)
         let chat = ChatConfig(created: MessageTime.format(now), cwd: cwd.path, title: title,
                               members: buildMembers(members, effort: effort),
-                              order: members, budget: budget ?? config.chat.budget, effort: effort)
+                              order: members, budget: budget ?? config.chat.budget, effort: effort, writer: writer)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(chat).write(to: dir.appendingPathComponent("config.json"), options: .atomic)

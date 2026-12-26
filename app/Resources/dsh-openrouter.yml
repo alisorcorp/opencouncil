@@ -1,0 +1,21 @@
+# Loaded only by this Council member. ACP has its own route in addition to
+# the harness default. Use DSH's credential store, never a key in the chat.
+- id: llm-pi-ai
+  config:
+    providers:
+      openrouter:
+        apiKeyEnv: OPENROUTER_API_KEY
+        models:
+          - id: "~deepseek/deepseek-flash-latest"
+            name: DeepSeek Flash Latest
+            contextWindow: 1048576
+            maxTokens: 943718
+            input: [text, image]
+- id: agent-default-model
+  config:
+    provider: openrouter
+    model: "~deepseek/deepseek-flash-latest"
+- id: acp
+  config:
+    provider: openrouter
+    model: "~deepseek/deepseek-flash-latest"

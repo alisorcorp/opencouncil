@@ -2,6 +2,40 @@ import XCTest
 @testable import CouncilCore
 
 final class AppStateTests: XCTestCase {
+    func testBookmarksPersistIndependentlyOfDraftAndRuntimeWrites() throws {
+        let dir = try Fixtures.tempDir("bookmarks")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Existing installations have no bookmarks field.
+        let url = dir.appendingPathComponent(SessionAppState.fileName)
+        try Data(#"{"draft":"unfinished","lastSeenId":42}"#.utf8).write(to: url)
+        XCTAssertTrue(SessionAppState.load(from: dir).bookmarks.isEmpty)
+
+        let message = Message(id: 1_789_101_085_693_330_000, ts: "", sender: "claude", text: "private")
+        let first = MessageBookmark(index: 0, message: message)
+        let second = MessageBookmark(index: 1, message: message)
+        try SessionAppState.update(in: dir) { $0.bookmarks = [first, second] }
+        try SessionAppState.update(in: dir) { $0.live = true }
+        let restored = SessionAppState.load(from: dir)
+        XCTAssertEqual(restored.bookmarks.count, 2)
+        XCTAssertTrue(restored.bookmarks.contains(second))
+        XCTAssertEqual(restored.draft, "unfinished")
+        XCTAssertEqual(restored.lastSeenId, 42)
+        XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains(message.text))
+        try SessionAppState.update(in: dir) { $0.bookmarks.remove(first) }
+        XCTAssertEqual(SessionAppState.load(from: dir).bookmarks, [second])
+    }
+
+    func testBookmarksDoNotPointToOtherRecordsWhenTheLogChanges() {
+        let message = Message(id: 42, ts: "", sender: "claude", text: "saved text")
+        let mark = MessageBookmark(index: 0, message: message)
+        XCTAssertTrue(mark.matches([message]))
+        XCTAssertFalse(mark.matches([]))
+        XCTAssertFalse(mark.matches([Message(id: 42, ts: "", sender: "codex", text: "different sender")]))
+        XCTAssertFalse(mark.matches([Message(id: 43, ts: "", sender: "claude", text: "different id")]))
+        XCTAssertFalse(mark.matches([Message(id: 42, ts: "", sender: "claude", kind: Message.kindNote, text: "")]))
+        XCTAssertFalse(MessageBookmark(index: -1, message: message).matches([message]))
+    }
+
     func testMissingFileYieldsDefaults() throws {
         let dir = try Fixtures.tempDir("appstate")
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -61,7 +61,7 @@ public struct DeliveryLedger: Sendable {
     public func open(_ delivery: Delivery) throws { try append(delivery) }
 
     public func close(id: String, outcome: DeliveryOutcome, postId: Int64?, at time: String) throws {
-        guard var d = all().first(where: { $0.id == id }) else { return }
+        guard var d = latest(id: id) else { return }
         d.outcome = outcome
         d.postId = postId
         d.closed = time
@@ -70,19 +70,38 @@ public struct DeliveryLedger: Sendable {
 
     /// Records another attempt at the same delivery (a re-paste after no acknowledgement).
     public func attempt(id: String, attempts: Int) throws {
-        guard var d = all().first(where: { $0.id == id }) else { return }
+        guard var d = latest(id: id) else { return }
         d.attempts = attempts
         try append(d)
     }
 
+    /// The open or retry record is usually near the end of the file. Walk back to it
+    /// instead of decoding the entire chat's prompts on the main thread for every close.
+    private func latest(id: String) -> Delivery? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        let decoder = JSONDecoder()
+        let newline = Data([0x0A])
+        var end = data.endIndex
+        while end > data.startIndex {
+            let separator = data.range(of: newline, options: .backwards, in: data.startIndex..<end)
+            let start = separator?.upperBound ?? data.startIndex
+            if start < end, let d = try? decoder.decode(Delivery.self, from: data[start..<end]), d.id == id {
+                return d
+            }
+            end = separator?.lowerBound ?? data.startIndex
+        }
+        return nil
+    }
+
     /// Every delivery, folded to its latest state, in the order they were opened.
     public func all() -> [Delivery] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return [] }
         var order: [String] = []
         var latest: [String: Delivery] = [:]
         let decoder = JSONDecoder()
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard let d = try? decoder.decode(Delivery.self, from: Data(line.utf8)) else { continue }
+        // Decode lines independently so a crash mid-UTF-8 character cannot hide earlier records.
+        for line in data.split(separator: 0x0A) {
+            guard let d = try? decoder.decode(Delivery.self, from: line) else { continue }
             if latest[d.id] == nil { order.append(d.id) }
             latest[d.id] = d
         }
@@ -117,9 +136,14 @@ public struct DeliveryLedger: Sendable {
             try data.write(to: url, options: .atomic)
             return
         }
-        let handle = try FileHandle(forWritingTo: url)
+        let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
-        try handle.seekToEnd()
+        let end = try handle.seekToEnd()
+        if end > 0 {
+            // Preserve a torn tail without letting it swallow the next valid record.
+            try handle.seek(toOffset: end - 1)
+            if try handle.read(upToCount: 1)?.first != 0x0A { data.insert(0x0A, at: 0) }
+        }
         try handle.write(contentsOf: data)
     }
 }

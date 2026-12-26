@@ -14,7 +14,7 @@ last message you saw, whether the chat was live.
 
 ```bash
 app/build.sh                  # generate the Xcode project from app/project.yml and build Debug
-app/build.sh test             # 250 CouncilCore tests, 51 app tests
+app/build.sh test             # CouncilCore and macOS app tests
 app/build.sh run              # build and open Council.app
 app/build.sh install [dir]    # build Release and install to /Applications, or a directory you name
 app/build.sh snapshot chats/<dir> out.png [w h] [--dark] [--live] [--terminal <member>] [--chrome]
@@ -31,26 +31,29 @@ Each member is a hidden SwiftTerm terminal running the real CLI, one per member,
 members" banner or by sending the first message. Each gets `COUNCIL_CHAT` and `COUNCIL_AS` in its environment,
 so `council post` can't post as somebody else.
 
-The CLIs report what they're doing through their own hook systems, which all call `council event`. That appends
-to `events.jsonl` in the session folder, and the app tails that file to know when a member started, took the
-prompt, ran a tool, finished, or needs a person. Hook payloads differ per CLI and are normalized in
-`EventNormalizer`; kimi emits the Claude Code contract unchanged, down to the field names, so it's read with the
-same code.
+The app tails `events.jsonl` to know when a member started, took the prompt, ran a tool, finished, or
+needs a person. Most CLIs append events through `council event` hooks. DeepSeek Harness reports them
+over the Agent Client Protocol (ACP) and its adapter writes the events directly. `EventNormalizer`
+translates the different payload formats for the supervisor.
 
 Clicking an agent in the sidebar shows its terminal. While the app is pasting into a terminal, keyboard input to
 it is dropped, so a paste can't be interleaved with your typing.
 
-Two members need setup the others don't:
+Some members need extra setup.
 
 - **Claude Code** gets a settings file merged with the app's hooks, passed with `--settings`.
-- **Kimi Code** takes hooks only from the config file in its data directory, so each member gets a
+- **DeepSeek Harness** runs through `app/Resources/dsh-council.mjs`. The adapter starts the ACP
+  profile with `dsh-openrouter.yml`, registers the web search server on both new and resumed sessions,
+  and checks the selected provider and model before announcing readiness. Council sends each prompt
+  as a JSON string framed by a record separator and a newline. Only a separate Y or N keystroke
+  answers a permission request. The adapter feeds the final reply to `council post` on stdin.
+  An optional reaction can return `[NO_REPLY]` to stay silent. Fake mode bypasses the adapter.
+- **Kimi Code** remains available for saved chats. It takes hooks only from the config file in its data directory, so each member gets a
   `KIMI_CODE_HOME` of its own under the chat: the user's config regenerated with council's hooks, credentials
   symlinked rather than copied, and the working folder's trust written in advance.
 
-Every member is also told where the chat directory is (`--add-dir` for Claude Code and kimi, a writable root for
-Codex). Without that, a member that isn't running unattended would have to ask permission before every single
-reply, because answering means running `council post`, which writes to the chat directory and not to the folder
-the member works in.
+Claude Code and Kimi get `--add-dir` and Codex gets a writable root for the chat directory. This lets
+them run `council post` even when the working folder is elsewhere.
 
 A pi member has nothing to ask with. pi ships no permission system, and `pi-council-events.ts` subscribes to
 events that report what pi did rather than events that could gate it, so there is no `PermissionRequest` to
@@ -98,8 +101,9 @@ silence, trust dialogs and "nothing to add". `FAKE_ONLY=<name>` applies them to 
 normal.
 
 ```bash
-app/Tools/integration/fake-member-flows.sh          # 22 scenarios, 75 checks, about 30 minutes
+app/Tools/integration/fake-member-flows.sh
 app/Tools/integration/fake-member-flows.sh crash deaf
+node --test app/Tools/integration/dsh-council.test.mjs    # offline ACP server and post recorder
 ```
 
 Don't run `build.sh` while the suite is running. It regenerates the Xcode project the suite is building against.
@@ -137,8 +141,8 @@ The test host never touches the council folder, for the same reason.
 
 ## Design
 
-Figtree throughout, bundled under the SIL Open Font License in `app/Resources/Fonts` and registered with
-`ATSApplicationFontsPath`, so nothing needs installing. Only the terminal and fenced code stay monospaced.
+Council registers the bundled Golos Text variable font in `app/Resources/Fonts` through
+`ATSApplicationFontsPath`. The terminal and fenced code stay monospaced.
 
 The palette is indigo `#3D348B`, periwinkle `#7678ED`, amber `#F7B801`, orange `#F18701` and vermilion `#F35B04`,
 on a `#0B0B0F` canvas in the dark.

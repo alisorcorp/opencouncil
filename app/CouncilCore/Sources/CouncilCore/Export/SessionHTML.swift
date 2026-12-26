@@ -208,14 +208,14 @@ public enum SessionHTML {
     private static func esc(_ s: String) -> String { MarkdownHTML.escape(s) }
 
     // DateFormatter formats safely from any thread once configured, as MessageTime relies on.
-    nonisolated(unsafe) private static let dayFormatter: DateFormatter = {
+    private static let dayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateStyle = .full
         f.timeStyle = .none
         return f
     }()
 
-    nonisolated(unsafe) private static let stampFormatter: DateFormatter = {
+    private static let stampFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateStyle = .medium
         f.timeStyle = .short

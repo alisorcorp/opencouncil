@@ -27,7 +27,8 @@ public enum ActivityDescriber {
             return command(["command", "cmd", "args", "argv"]).map { "ran \($0)" } ?? "running a command"
         case "grep", "glob", "search", "rg", "find", "ls", "list_dir", "codebase_search":
             return "searching the project"
-        case "webfetch", "websearch", "fetch", "web_search", "browser", "open_url":
+        case "webfetch", "websearch", "fetch", "web_search", "browser", "open_url",
+             "mcp__web__web_search", "mcp__web__fetch_content", "mcp__web__get_search_content":
             return "browsing the web"
         case "task", "agent", "subagent", "spawn_agent":
             return "delegating to a subagent"

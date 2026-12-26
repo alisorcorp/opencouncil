@@ -16,14 +16,47 @@ final class QuietTextTests: XCTestCase {
         return alpha
     }
 
+    /// Compare composited text with the surface it actually sits on. The accent
+    /// and the new secondary text are opaque colours, so alpha alone is misleading.
+    private func contrast(_ ink: Color, on background: Color, dark: Bool) -> CGFloat {
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+        var ratio: CGFloat = 0
+        appearance.performAsCurrentDrawingAppearance {
+            let fg = NSColor(ink).usingColorSpace(.sRGB)!
+            let bg = NSColor(background).usingColorSpace(.sRGB)!
+            func level(_ x: CGFloat) -> CGFloat {
+                x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+            }
+            func channel(_ key: KeyPath<NSColor, CGFloat>) -> CGFloat {
+                level(fg[keyPath: key] * fg.alphaComponent + bg[keyPath: key] * (1 - fg.alphaComponent))
+            }
+            let lum = channel(\.redComponent) * 0.2126 + channel(\.greenComponent) * 0.7152 + channel(\.blueComponent) * 0.0722
+            let base = level(bg.redComponent) * 0.2126 + level(bg.greenComponent) * 0.7152 + level(bg.blueComponent) * 0.0722
+            ratio = (max(lum, base) + 0.05) / (min(lum, base) + 0.05)
+        }
+        return ratio
+    }
+
+    func testQuestionsHaveDarkTextAndLinksOnGoldInBothAppearances() {
+        XCTAssertEqual(Palette.user, Color(hex: 0xE5B900))
+        for dark in [false, true] {
+            for ink in [Palette.userText, Palette.actionInk] {
+                XCTAssertGreaterThanOrEqual(contrast(ink, on: Palette.user, dark: dark), 7)
+            }
+        }
+    }
+
     func testTheQuietTextLevelsKeepTheirOrderInBothAppearances() {
         for dark in [false, true] {
-            let faint = opacity(of: Palette.faintText, dark: dark)
-            let faintest = opacity(of: Palette.faintestText, dark: dark)
-            let where_ = dark ? "dark" : "light"
-            XCTAssertGreaterThan(faint, faintest, "faintText is not brighter than faintestText in \(where_)")
-            XCTAssertGreaterThan(faintest, 0.2, "faintestText has gone too dim to read in \(where_): \(faintest)")
-            XCTAssertLessThan(faint, 0.5, "faintText has reached secondary in \(where_): \(faint)")
+            for background in [Palette.bubble, Palette.canvas, Palette.surface, Palette.panelTop] {
+                let quiet = contrast(Palette.faintestText, on: background, dark: dark)
+                let caption = contrast(Palette.faintText, on: background, dark: dark)
+                let secondary = contrast(Palette.secondaryText, on: background, dark: dark)
+                XCTAssertGreaterThanOrEqual(quiet, 4.5)
+                XCTAssertLessThan(quiet, caption)
+                XCTAssertLessThan(caption, secondary)
+                XCTAssertLessThan(secondary, contrast(Palette.prose, on: background, dark: dark))
+            }
         }
     }
 

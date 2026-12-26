@@ -3,23 +3,47 @@ import Textual
 import CouncilCore
 
 /// Renders a message body as Markdown with `@mentions` turned into accent-coloured chips (links on a
-/// `council://mention/<name>` URL, so clicking one jumps to that member).
+/// `council://<name>` URL, so clicking one jumps to that member).
 struct MessageMarkdown: View {
     let text: String
     let members: [String]
     var onMention: ((String) -> Void)?
+    var checkedPassage: String?
+    var isFromUser = false
     /// Installed by `councilLinks(folder:)` on the screen; absent (a snapshot, a test), links still open but
     /// relative paths have no folder to resolve against.
     @Environment(\.councilOpenLink) private var openLink
 
-    var body: some View {
-        StructuredText(markdown: MentionMarkup.apply(to: text, members: members))
-            // A point above the app's body size: this is the text people actually read, and line height
-            // follows the font rather than being set, so it grows with it.
+    @ViewBuilder
+    private var content: some View {
+        let markdown = StructuredText(MentionMarkup.apply(to: text, members: members),
+                                      parser: MessageMarkdownParser(passage: checkedPassage))
+            // Textual reparses on source changes only. Refresh just the active passage's
+            // renderer when opening a check, without rewriting the Markdown source.
+            .id(checkedPassage)
             .font(Typography.font(14))
-            .textual.structuredTextStyle(.gitHub)
+            // SwiftUI resolves the closest environment modifier first.
             .textual.codeBlockStyle(CouncilCodeBlockStyle())
-            .textual.inlineStyle(.council)
+        if isFromUser {
+            // Use dark ink even for links, inline code, and quoted passages on gold.
+            markdown
+                .textual.inlineStyle(.question)
+                .textual.highlighterTheme(.plain)
+                .textual.paragraphStyle(.gitHub)
+                .textual.blockQuoteStyle(StructuredText.DefaultBlockQuoteStyle(
+                    backgroundColor: .init(Palette.userText.opacity(0.07)),
+                    borderColor: .init(Palette.userText.opacity(0.5))))
+                .tint(Palette.actionInk)
+                .environment(\.colorScheme, .light)
+        } else {
+            markdown
+                .textual.inlineStyle(.council)
+                .textual.structuredTextStyle(.gitHub)
+        }
+    }
+
+    var body: some View {
+        content
             .textual.textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
                 if url.scheme == MentionMarkup.scheme {
@@ -32,12 +56,30 @@ struct MessageMarkdown: View {
     }
 }
 
+/// Apply colour to the rendered words. Inserting emphasis or links into the
+/// source would break existing links, mentions and inline formatting.
+struct MessageMarkdownParser: MarkupParser {
+    let passage: String?
+
+    func attributedString(for input: String) throws -> AttributedString {
+        var body = try AttributedStringMarkdownParser.markdown().attributedString(for: input)
+        // Checks persist the words, not a range. Don't mark the wrong occurrence
+        // of a repeated passage. The card itself also identifies the active reply.
+        guard let passage, !passage.isEmpty, let match = body.range(of: passage),
+              body[match.upperBound...].range(of: passage) == nil else { return body }
+        body[match].foregroundColor = Palette.accent
+        body[match].backgroundColor = Palette.accent.opacity(0.1)
+        return body
+    }
+}
+
 enum MentionMarkup {
     static let scheme = "council"
 
     /// `@codex` → `**[@codex](council://codex)**` for known members, `@user`, `@all`, `@everyone`.
     /// Fenced code blocks and inline code are left alone.
     static func apply(to text: String, members: [String]) -> String {
+        guard text.utf8.contains(UInt8(ascii: "@")) else { return text }
         let known = Set(members.map { $0.lowercased() } + [Message.userSender, "all", "everyone"])
         var out = ""
         var inFence = false
@@ -82,6 +124,12 @@ extension InlineStyle {
     static var council: InlineStyle {
         InlineStyle.gitHub
             .link(.foregroundColor(Palette.accent))
+    }
+
+    static var question: InlineStyle {
+        InlineStyle.gitHub
+            .link(.foregroundColor(Palette.actionInk), .underlineStyle(.single))
+            .code(.monospaced, .fontScale(0.9), .backgroundColor(Palette.userText.opacity(0.09)))
     }
 }
 

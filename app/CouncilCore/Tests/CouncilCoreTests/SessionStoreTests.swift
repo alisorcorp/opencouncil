@@ -2,6 +2,80 @@ import XCTest
 @testable import CouncilCore
 
 final class SessionStoreTests: XCTestCase {
+    func testSidebarReadsAChangedTranscriptOnceAndReusesItsCounts() throws {
+        let root = try Fixtures.tempDir("sidebar")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = CouncilPaths(root: root)
+        let store = SessionStore(paths: paths)
+        let dir = paths.chats.appendingPathComponent("chat")
+        try FileManager.default.createDirectory(at: paths.chats, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: Fixtures.chatDir, to: dir)
+        var reads = 0
+        func scan(_ previous: SessionStore.SidebarSnapshot? = nil) -> SessionStore.SidebarSnapshot {
+            store.scanSidebar(previous: previous) { bus in
+                reads += 1
+                return try bus.readAll()
+            }
+        }
+
+        let first = scan()
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(first.sessions, store.scan())
+        XCTAssertEqual(first.unread, ["chat": 7])
+
+        var config = try ChatConfig.load(from: dir)
+        config.title = "Updated title"
+        try JSONEncoder().encode(config).write(to: dir.appendingPathComponent("config.json"))
+        let renamed = scan(first)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(renamed.sessions.first?.title, "Updated title")
+        XCTAssertEqual(renamed.unread, first.unread)
+
+        let bus = Bus(directory: dir)
+        let last = try XCTUnwrap(bus.readAll().last)
+        try SessionAppState.update(in: dir) { $0.lastSeenId = last.id }
+        let seen = scan(renamed)
+        XCTAssertEqual(seen.unread, ["chat": 0])
+
+        let priorReads = reads
+        try bus.appendRaw(Message(id: last.id + 1, ts: last.ts, sender: "system", kind: "note", text: "note"))
+        let message = Message(id: last.id + 2, ts: "2026-09-10T13:00:00", sender: "codex", text: "reply")
+        try bus.appendRaw(message)
+        let appended = scan(seen)
+        XCTAssertEqual(reads, priorReads + 1)
+        XCTAssertEqual(appended.unread, ["chat": 1])
+        XCTAssertEqual(appended.sessions.first?.messageCount, 11)
+        XCTAssertEqual(appended.sessions.first?.lastActivity, message.date)
+
+        try FileManager.default.removeItem(at: dir)
+        let deleted = scan(appended)
+        XCTAssertTrue(deleted.sessions.isEmpty)
+        XCTAssertTrue(deleted.unread.isEmpty)
+    }
+
+    func testSidebarRetriesFailedReadsAndNoticesSameSizeLogReplacement() throws {
+        let root = try Fixtures.tempDir("sidebar-replace")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = CouncilPaths(root: root)
+        let store = SessionStore(paths: paths)
+        let dir = paths.chats.appendingPathComponent("chat")
+        try FileManager.default.createDirectory(at: paths.chats, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: Fixtures.chatDir, to: dir)
+        let url = Bus(directory: dir).logURL
+        let date = Date(timeIntervalSince1970: 1_000)
+        func replace(sender: String) throws {
+            try "{\"id\":1,\"from\":\"\(sender)\"}\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        }
+        try replace(sender: "kimi")
+        let failed = store.scanSidebar(previous: nil) { _ in throw CocoaError(.fileReadUnknown) }
+        let recovered = store.scanSidebar(previous: failed)
+        XCTAssertEqual(recovered.unread, ["chat": 1])
+        try replace(sender: "user")
+        let replaced = store.scanSidebar(previous: recovered)
+        XCTAssertEqual(replaced.unread, ["chat": 0])
+    }
+
     func testScansChatsAndRunsNewestFirst() throws {
         let store = SessionStore(paths: CouncilPaths(root: Fixtures.root))
         let sessions = store.scan()

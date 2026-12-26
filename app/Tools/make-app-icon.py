@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds app/Council/AppIcon.xcassets from app/Icons/opencouncil-icon.png.
 
-The source is a full-bleed 1024 square. macOS does not draw app icons full-bleed: the artwork sits on the
+The source is a full-bleed square. macOS does not draw app icons full-bleed: the artwork sits on the
 system icon grid — an 824x824 rounded body centred on a 1024 canvas — so a square source would stand in the
 Dock as a hard-edged tile noticeably larger than everything beside it. This applies that grid and writes the
 ten sizes an .appiconset needs.

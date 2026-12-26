@@ -66,9 +66,11 @@ final class SessionViewModel {
     let summary: SessionSummary
     private(set) var config: ChatConfig?
     private(set) var messages: [Message] = []
+    private(set) var conversation = ConversationLayout()
     private(set) var verdict: VerdictContent?
     private(set) var loadError: String?
     private(set) var startError: String?
+    var sendError: String?
     /// Set when starting was refused only because every live slot is taken; the picker offers to free one.
     var capReached = false
     private var pendingResume = false
@@ -78,9 +80,30 @@ final class SessionViewModel {
     /// What the user has typed but not sent. It lives here, not in the composer, so switching to a member's
     /// terminal and back does not throw the draft away; it is saved with the session's app state too.
     var draft: String = ""
+    var quotedPassage: String?
+    var decisionDraft: DecisionDraft?
+    var composerFocus = 0
+    var pendingJump: Int?
+    var branchPoint: BranchPoint?
+    let branchOrigin: BranchOrigin?
+    var chatTab: ChatTab = .conversation
+    var selectedQuestion: Int?
+    var showsCheck = false
+    var checkDraft: CheckDraft?
+    var checkSelection: UUID?
+    var checkError: String?
+    let checks: CheckBook
+    var bookmarks: Set<MessageBookmark> { appState.bookmarks }
+    var greetings: Set<ChatAnchor> { runtime?.appState.greetings ?? appState.greetings }
 
-    private var baseAgents: [AgentInfo] = []
+    func isGreeting(_ index: Int) -> Bool {
+        greetings.contains { $0.index == index && $0.resolve(in: messages) != nil }
+    }
+
+
+    private(set) var baseAgents: [AgentInfo] = []
     private var tail: BusTail?
+    private var tailID: UUID?
     private var appState: SessionAppState
     private let live: LiveSessions?
     /// Needed to start a verdict run: the run's hidden session directory is written from `council.toml`.
@@ -97,6 +120,8 @@ final class SessionViewModel {
         self.paths = paths
         self.councilConfig = councilConfig
         self.appState = SessionAppState.load(from: summary.directory)
+        self.branchOrigin = summary.kind == .chat ? BranchOrigin.load(from: summary.directory) : nil
+        self.checks = live?.checkBook(for: summary.directory) ?? CheckBook(directory: summary.directory)
     }
 
     var title: String { summary.displayTitle }
@@ -120,11 +145,11 @@ final class SessionViewModel {
                 return a
             }
         }
-        guard let rt = runtime else { return baseAgents }
+        let rt = runtime
         return baseAgents.map { agent in
             var a = agent
-            if let s = rt.statuses[agent.name] { a.status = s }
-            if rt.muted.contains(agent.name) { a.status = .muted }
+            if let s = rt?.statuses[agent.name] { a.status = s }
+            if isMuted(agent.name) { a.status = .muted }
             return a
         }
     }
@@ -140,13 +165,62 @@ final class SessionViewModel {
         saveDraft()
         tail?.stop()
         tail = nil
+        tailID = nil
     }
 
     /// Drafts are written on the way out rather than on every keystroke.
     func saveDraft() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft
-        guard appState.draft != text else { return }
-        updateState { $0.draft = text }
+        guard appState.draft != text || appState.quotedPassage != quotedPassage else { return }
+        updateState {
+            $0.draft = text
+            $0.quotedPassage = quotedPassage
+        }
+    }
+
+    func isBookmarked(_ index: Int) -> Bool {
+        guard messages.indices.contains(index), messages[index].isContent else { return false }
+        return bookmarks.contains(MessageBookmark(index: index, message: messages[index]))
+    }
+
+    func toggleBookmark(_ index: Int) {
+        guard messages.indices.contains(index), messages[index].isContent else { return }
+        let mark = MessageBookmark(index: index, message: messages[index])
+        updateState { state in
+            if state.bookmarks.remove(mark) == nil { state.bookmarks.insert(mark) }
+        }
+    }
+
+    func jump(to index: Int) {
+        guard messages.indices.contains(index) else { return }
+        detailMode = .conversation
+        chatTab = .conversation
+        pendingJump = index
+    }
+
+    func branch(from index: Int) {
+        branchPoint = BranchPoint(vm: self, index: index)
+    }
+
+    func insertInComposer(_ text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if !draft.isEmpty && !draft.hasSuffix("\n\n") { draft += draft.hasSuffix("\n") ? "\n" : "\n\n" }
+        draft += text
+        chatTab = .conversation
+        detailMode = .conversation
+        composerFocus &+= 1
+        saveDraft()
+    }
+
+    func quote(_ index: Int, excerpt: String? = nil) {
+        guard messages.indices.contains(index), messages[index].isContent else { return }
+        let message = messages[index]
+        let passage = (excerpt ?? message.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !passage.isEmpty else { return }
+        quotedPassage = "\(displayName(message.sender)) · \(passage)"
+        chatTab = .conversation
+        composerFocus &+= 1
+        saveDraft()
     }
 
     func toggleTerminal(for member: String) {
@@ -238,12 +312,17 @@ final class SessionViewModel {
 
     /// Pick folder on a card: the chat runs somewhere else from now on.
     func setProjectFolder(_ url: URL) {
+        startError = nil
+        if config?.writer != nil, let rt = runtime, rt.cwd.standardizedFileURL != url.standardizedFileURL {
+            stopMembers()
+        }
         runtime?.setProjectFolder(url)
         updateState { $0.cwdOverride = url.path }
     }
 
     func stopMembers() {
         live?.stop(summary.id)
+        if summary.kind == .chat { appState = SessionAppState.load(from: summary.directory) }
         if case .terminal = detailMode { detailMode = .conversation }
     }
 
@@ -252,22 +331,29 @@ final class SessionViewModel {
     /// Posts the user's message. Sending is what makes a read-only chat live: members start, get briefed and
     /// then receive the message. If they cannot start (no free slot, missing folder) the message is still
     /// written to the log, so nothing the user typed is lost and the CLI can pick the chat up.
-    func send(_ text: String) {
+    @discardableResult
+    func send(_ text: String, quoting quote: String? = nil) -> Bool {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty, summary.kind == .chat else { return }
+        guard !message.isEmpty, summary.kind == .chat else { return false }
+        let post = quote.map { passage in
+            passage.components(separatedBy: .newlines).map { "> " + $0 }.joined(separator: "\n") + "\n\n" + message
+        } ?? message
+        sendError = nil
         // Resume when there is something to resume. The banner above the composer offers it, but answering the
         // question in the box is the same act — and starting fresh here threw away every member's CLI session
         // without saying so, leaving them to read the chat back before they could answer.
         if !isLive { startMembers(resume: wasLive) }
         do {
             if let rt = runtime {
-                try rt.post(message)
+                try rt.post(post, routingText: message)
             } else {
-                try Bus(directory: summary.directory).append(sender: Message.userSender, text: message,
-                                                             members: config?.order ?? [])
+                try Bus(directory: summary.directory).append(sender: Message.userSender, text: post,
+                                                             members: config?.order ?? [], routingText: message)
             }
+            return true
         } catch {
-            startError = error.localizedDescription
+            sendError = error.localizedDescription
+            return false
         }
     }
 
@@ -276,15 +362,29 @@ final class SessionViewModel {
     /// Replies left in this round and whether the council is wrapping up; nil when the chat is not live.
     var routerStatus: (budgetLeft: Int, budget: Int, wrapping: Bool)? { runtime?.routerStatus }
 
-    func isMuted(_ member: String) -> Bool { runtime?.muted.contains(member) ?? false }
+    func isMuted(_ member: String) -> Bool { runtime?.muted.contains(member) ?? appState.muted.contains(member) }
 
-    func setMuted(_ member: String, _ muted: Bool) { runtime?.setMuted(member, muted) }
+    func setMuted(_ member: String, _ muted: Bool) {
+        guard summary.kind == .chat, config?.members[member] != nil else { return }
+        if let rt = runtime {
+            rt.setMuted(member, muted)
+            appState.muted = rt.appState.muted
+        } else {
+            updateState {
+                $0.muted.removeAll { $0 == member }
+                if muted { $0.muted.append(member) }
+            }
+        }
+    }
+
+    var replyBudget: Int { routerStatus?.budget ?? appState.budget ?? config?.budget ?? 20 }
 
     /// The chat is not always live; a budget set while it is read-only is picked up when its members start.
     func setBudget(_ n: Int) {
         let n = max(1, n)
         if let rt = runtime {
             rt.setBudget(n)
+            appState.budget = n
         } else {
             updateState { $0.budget = n }
         }
@@ -294,7 +394,7 @@ final class SessionViewModel {
     /// sides of a shared session can see it happened.
     func setBudget(fromCommand n: Int) {
         setBudget(n)
-        try? Bus(directory: summary.directory).append(
+        _ = try? Bus(directory: summary.directory).append(
             sender: Message.systemSender, text: "reply budget set to \(max(n, 1)) per member",
             kind: Message.kindNote, members: config?.order ?? [])
     }
@@ -303,6 +403,7 @@ final class SessionViewModel {
 
     private func openChat() {
         let dir = summary.directory
+        let bus = Bus(directory: dir)
         do {
             let cfg = try ChatConfig.load(from: dir)
             config = cfg
@@ -313,27 +414,36 @@ final class SessionViewModel {
                                  backend: m?.backend ?? "?", colorIndex: i,
                                  avatar: AvatarCatalog.imageName(member: name, backend: m?.backend, model: m?.model))
             }
-            messages = try Bus(directory: dir).readAll()
+            // Surface read errors here. The tail creates a missing log when the first post hasn't arrived.
+            if FileManager.default.fileExists(atPath: bus.logURL.path) {
+                try FileHandle(forReadingFrom: bus.logURL).close()
+            }
             draft = appState.draft ?? ""
+            quotedPassage = appState.quotedPassage
         } catch {
             loadError = error.localizedDescription
             return
         }
-        markRead()
-        let t = BusTail(bus: Bus(directory: dir)) { [weak self] _ in
-            Task { @MainActor in self?.reload() }
+        // One reader for both history and appends, so a post between opening and installing the
+        // watcher can't be skipped. Prepare the initial layout on the tail's serial queue too.
+        let id = UUID()
+        tailID = id
+        let t = BusTail(bus: bus) { [weak self] batch, replay in
+            let layout = replay ? ConversationLayout(batch) : nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.tailID == id else { return }
+                if let layout {
+                    self.messages = batch
+                    self.conversation = layout
+                } else {
+                    self.messages.append(contentsOf: batch)
+                    self.conversation.append(batch)
+                }
+                self.markRead()
+            }
         }
-        t.start(replayExisting: false)
         tail = t
-    }
-
-    /// Re-reads the log and keeps what it gained. By position, not by id: ids are nanosecond timestamps and
-    /// two members can post in the same one, which would make a matching-by-id merge drop a reply.
-    private func reload() {
-        let all = (try? Bus(directory: summary.directory).readAll()) ?? []
-        guard all.count > messages.count else { return }
-        messages = all
-        markRead()
+        t.start(replayExisting: true)
     }
 
     /// Records one change to this session's `app.json`, keeping whatever the runtime has written to the same

@@ -29,7 +29,7 @@ struct CouncilApp: App {
                 .environment(environment)
                 .preferredColorScheme(appearance.colorScheme)
                 .frame(minWidth: 900, minHeight: 560)
-                .task {
+                .task { [environment] in
                     delegate.liveSessionCount = { [weak environment] in environment?.live?.count ?? 0 }
                     delegate.stopAll = { [weak environment] in environment?.live?.stopAll() }
                     await environment.bootstrap()

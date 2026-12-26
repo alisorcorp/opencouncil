@@ -19,7 +19,7 @@ public final class FileTail: @unchecked Sendable {
 
     private let url: URL
     private let queue: DispatchQueue
-    private let handler: Handler
+    private let batchHandler: @Sendable ([Data], _ replay: Bool) -> Void
     private var fd: Int32 = -1
     private var source: DispatchSourceFileSystemObject?
     private var retry: DispatchSourceTimer?
@@ -28,10 +28,16 @@ public final class FileTail: @unchecked Sendable {
     private var partial = Data()
     private var stopped = false
 
-    public init(url: URL, queue: DispatchQueue? = nil, handler: @escaping Handler) {
+    public convenience init(url: URL, queue: DispatchQueue? = nil, handler: @escaping Handler) {
+        self.init(url: url, queue: queue) { lines, _ in
+            if !lines.isEmpty { handler(lines) }
+        }
+    }
+
+    fileprivate init(url: URL, queue: DispatchQueue?, batchHandler: @escaping @Sendable ([Data], Bool) -> Void) {
         self.url = url
         self.queue = queue ?? DispatchQueue(label: "council.filetail.\(url.lastPathComponent)", qos: .utility)
-        self.handler = handler
+        self.batchHandler = batchHandler
     }
 
     deinit { stopNow() }
@@ -40,7 +46,17 @@ public final class FileTail: @unchecked Sendable {
     public func start(replayExisting: Bool = true) {
         queue.async { [self] in
             stopped = false
-            open(replay: replayExisting)
+            do { try open(replay: replayExisting) }
+            catch { scheduleReopen() }
+        }
+    }
+
+    /// Establish the boundary before launching a writer that might post immediately. Call from
+    /// outside the tail queue, and handle failure before starting the writer.
+    public func startFromEnd() throws {
+        try queue.sync {
+            stopped = false
+            try open(replay: false)
         }
     }
 
@@ -51,6 +67,11 @@ public final class FileTail: @unchecked Sendable {
     /// Reads whatever is new right now. Useful after an external write when you don't want to wait for kqueue.
     public func poll() {
         queue.async { [self] in readNew() }
+    }
+
+    /// Drain complete lines before switching the consumer to a new session. Call outside the tail queue.
+    public func pollSync() {
+        queue.sync { readNew() }
     }
 
     /// How often the file is read even when kqueue has said nothing.
@@ -64,17 +85,21 @@ public final class FileTail: @unchecked Sendable {
         fd = -1
     }
 
-    private func open(replay: Bool) {
+    private func open(replay: Bool) throws {
         guard !stopped else { return }
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
+        // Read from the watched inode. A read by path during an atomic replacement could deliver the
+        // replacement's suffix as an append before the rename event tells us to replay the new file.
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_CREAT | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let end = Darwin.lseek(descriptor, 0, SEEK_END)
+        guard end >= 0 else {
+            let code = errno
+            Darwin.close(descriptor)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
-        let descriptor = Darwin.open(url.path, O_EVTONLY)
-        guard descriptor >= 0 else { scheduleReopen(); return }
         fd = descriptor
-        offset = 0
+        offset = replay ? 0 : UInt64(end)
         partial = Data()
-        if replay { readNew() } else { offset = currentSize() }
         let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
                                                             eventMask: [.write, .extend, .attrib, .delete, .rename, .revoke],
                                                             queue: queue)
@@ -82,8 +107,8 @@ public final class FileTail: @unchecked Sendable {
         src.setCancelHandler { Darwin.close(descriptor) }
         source = src
         src.resume()
-        // Anything written while the source was being set up produced no event: read it now.
-        readNew()
+        // Install the source before the initial read so replacements during a long replay are seen.
+        readNew(replay: replay)
         startSafetyTimer()
     }
 
@@ -117,25 +142,26 @@ public final class FileTail: @unchecked Sendable {
         t.setEventHandler { [weak self] in
             guard let self else { return }
             self.retry = nil
-            self.open(replay: true)
+            do { try self.open(replay: true) }
+            catch { self.scheduleReopen() }
         }
         retry = t
         t.resume()
     }
 
-    private func currentSize() -> UInt64 {
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
-    }
-
-    private func readNew() {
-        guard !stopped, let fh = FileHandle(forReadingAtPath: url.path) else { return }
-        defer { try? fh.close() }
-        let size = (try? fh.seekToEnd()) ?? 0
-        if size < offset { offset = 0; partial = Data() }          // truncated or rewritten shorter
-        guard size > offset else { return }
+    private func readNew(replay: Bool = false) {
+        guard !stopped, fd >= 0 else { return }
+        let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let size = try? fh.seekToEnd() else { return }
+        let reset = replay || size < offset
+        if reset { offset = 0; partial = Data() }
+        guard size > offset else {
+            if reset { batchHandler([], true) }
+            return
+        }
         do { try fh.seek(toOffset: offset) } catch { return }
-        let chunk = fh.readData(ofLength: Int(size - offset))
-        offset = size
+        guard let chunk = try? fh.read(upToCount: Int(size - offset)) else { return }
+        offset += UInt64(chunk.count)
         var buffer = partial
         buffer.append(chunk)
         var lines: [Data] = []
@@ -146,7 +172,7 @@ public final class FileTail: @unchecked Sendable {
             start = buffer.index(after: nl)
         }
         partial = Data(buffer[start...])
-        if !lines.isEmpty { handler(lines) }
+        if reset || !lines.isEmpty { batchHandler(lines, reset) }
     }
 }
 
@@ -154,16 +180,26 @@ public final class FileTail: @unchecked Sendable {
 public final class BusTail: @unchecked Sendable {
     private let tail: FileTail
 
-    public init(bus: Bus, queue: DispatchQueue? = nil, handler: @escaping @Sendable ([Message]) -> Void) {
+    public convenience init(bus: Bus, queue: DispatchQueue? = nil, handler: @escaping @Sendable ([Message]) -> Void) {
+        self.init(bus: bus, queue: queue) { messages, _ in
+            if !messages.isEmpty { handler(messages) }
+        }
+    }
+
+    /// The first replay and any replacement or truncation start a fresh transcript, even if empty.
+    /// Other batches contain just the new records, in file order.
+    public init(bus: Bus, queue: DispatchQueue? = nil,
+                batchHandler: @escaping @Sendable ([Message], _ replay: Bool) -> Void) {
         // The same policy the whole-file read uses, so that what arrives live and what is there on reopening
         // are the same messages — a damaged record included.
-        tail = FileTail(url: bus.logURL, queue: queue) { lines in
+        tail = FileTail(url: bus.logURL, queue: queue) { lines, replay in
             let msgs = lines.compactMap(Bus.record)
-            if !msgs.isEmpty { handler(msgs) }
+            if replay || !msgs.isEmpty { batchHandler(msgs, replay) }
         }
     }
 
     public func start(replayExisting: Bool = true) { tail.start(replayExisting: replayExisting) }
     public func stop() { tail.stop() }
     public func poll() { tail.poll() }
+    public func pollSync() { tail.pollSync() }
 }

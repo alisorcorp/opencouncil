@@ -68,6 +68,25 @@ final class ResumeOnSendTests: XCTestCase {
     }
 
     @MainActor
+    func testSendOnlySucceedsWhenThePostWasSaved() throws {
+        let dir = try makeChat(wasLive: false)
+        let summary = try XCTUnwrap(SessionStore.chatSummary(directory: dir))
+        let vm = SessionViewModel(summary: summary)
+        XCTAssertFalse(vm.send("   "))
+        XCTAssertTrue(vm.send("saved"))
+        XCTAssertEqual(try Bus(directory: dir).readAll().map(\.text), ["saved"])
+
+        // A directory in place of the log fails to open for append even when running as root.
+        let log = Bus(directory: dir).logURL
+        try FileManager.default.removeItem(at: log)
+        try FileManager.default.createDirectory(at: log, withIntermediateDirectories: false)
+        vm.draft = "keep this draft"
+        XCTAssertFalse(vm.send(vm.draft))
+        XCTAssertNotNil(vm.sendError)
+        XCTAssertEqual(vm.draft, "keep this draft")
+    }
+
+    @MainActor
     func testSendingToAChatThatWasLiveResumesIt() throws {
         let dir = try makeChat(wasLive: true)
         let vm = try viewModel()
