@@ -1,4 +1,4 @@
-# Textual 0.5.0: local macOS selection patch
+# Textual 0.5.0 macOS selection and layout changes
 
 Source: https://github.com/gonzalezreal/textual at
 `01b51875a5406eefc95f52a058cb059e7bc94dc4` (tag `0.5.0`).
@@ -10,7 +10,7 @@ the upstream test target and its snapshot-testing dependency; runtime dependenci
 and compiler settings are unchanged. Council's regression tests live in
 `Council/Tests/TextSelectionRenderingTests.swift` and `Council/Tests/MessageSelectionTests.swift`.
 
-Seven source files differ from that revision.
+Eleven source files differ from that revision.
 
 - `TextSelectionBackground.swift`: read the selection model outside the geometry
   callback and pass it explicitly to the highlight view. Omit the geometry reader
@@ -30,6 +30,12 @@ Seven source files differ from that revision.
   that SwiftUI can produce within one frame while resizing.
 - `WithAttachments.swift` keeps attachment state independent of the generic view.
   Changing the message clears prior results and discards cancelled loads.
+- `StructuredText.swift` parses markup on first layout and keeps just the last
+  result for that view. An empty first frame could cause a lazy stack to recycle
+  the row before the text appeared.
+- `WithInlineStyle.swift` applies the inline style during the same pass.
+- `TextFragment.swift` and `TextBuilder.swift` render ordinary text and links
+  without waiting for geometry. Attachments still use measured placeholders.
 
 The first two changes address paths identified in upstream
 [issue 26](https://github.com/gonzalezreal/textual/issues/26) and

@@ -59,6 +59,10 @@ extension TextFragment {
 }
 
 extension Text {
+  init(attributedString: some AttributedStringProtocol, in environment: TextEnvironmentValues) {
+    self.init(attributedString: attributedString, attachmentSizes: [:], in: environment)
+  }
+
   fileprivate init(
     attributedString: some AttributedStringProtocol,
     attachmentSizes: [AttachmentKey: CGSize],

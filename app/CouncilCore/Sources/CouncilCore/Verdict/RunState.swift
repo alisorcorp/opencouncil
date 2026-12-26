@@ -7,6 +7,7 @@ struct VerdictHistory: Sendable {
     let order: [String]
     let rounds: Int
     var records: Records
+    private var moderatorOnly = false
 
     init(order: [String], rounds: Int, records: Records) {
         var seen = Set<String>()
@@ -17,6 +18,7 @@ struct VerdictHistory: Sendable {
 
     init(run: VerdictRun) {
         self.init(order: run.order, rounds: run.rounds, records: [:])
+        moderatorOnly = run.config.verdictSource != nil
         for round in 1...rounds {
             for member in order {
                 // An answer file alone may still be in flight. The .done record commits the result.
@@ -44,6 +46,7 @@ struct VerdictHistory: Sendable {
 
     /// Only the first unfinished round is due. Never ask a lone survivor to critique on resume.
     var pendingRound: (number: Int, members: [String])? {
+        guard !moderatorOnly else { return nil }
         for round in 1...rounds {
             let due = participants(in: round)
             if due.isEmpty { break }

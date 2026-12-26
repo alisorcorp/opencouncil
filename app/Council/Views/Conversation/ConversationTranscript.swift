@@ -37,20 +37,15 @@ struct ConversationTranscript: View {
     }
 
     private var transcript: some View {
-        let rows = vm.conversation.rows
-        // A lazy stack can place the viewport past its last measured row when
-        // short notes precede long replies. Give the bottom anchor a real,
-        // bounded group of rows while keeping the rest of the log lazy.
-        let tail = rows[tailStart(in: rows)...]
+        // During a jump the destination owns the active tick. Watching transient row frames
+        // at the same time makes SwiftUI cycle between positions as the stack settles.
+        let trackRows = readingHistory && vm.pendingJump == nil && highlightedRow == nil
         return ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    conversationRows(rows[..<tail.startIndex])
-                }
-                // Estimated rows can briefly extend below the lazy stack while
-                // it reflows. Keep them out of the gaps between recent replies.
-                .clipped()
-                conversationRows(tail)
+            // One list owns the scroll geometry. A separately measured tail
+            // could resize the lazy prefix as its last rows were appearing,
+            // making the same rows enter and leave layout indefinitely.
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ConversationRows(vm: vm, highlightedRow: highlightedRow, topTick: trackRows ? $topTick : nil)
                 DiscussionFooter(vm: vm)
             }
             .frame(maxWidth: 760)
@@ -77,6 +72,7 @@ struct ConversationTranscript: View {
             guard vm.conversation.messageRows.indices.contains(index) else { return }
             let row = vm.conversation.messageRows[index]
             followingResize = nil
+            topTick = vm.conversation.rows[row].momentIndex
             highlightedRow = row
             position.scrollTo(id: row, anchor: .top)
         }
@@ -134,28 +130,6 @@ struct ConversationTranscript: View {
         }
     }
 
-    private func conversationRows(_ rows: ArraySlice<ConversationLayout.Row>) -> some View {
-        ConversationRows(vm: vm, rows: rows, highlightedRow: highlightedRow, topTick: readingHistory ? $topTick : nil)
-    }
-
-    /// Hidden connection messages and notes must not push the newest visible
-    /// replies out of the measured tail, especially on the first frame.
-    private func tailStart(in rows: [ConversationLayout.Row]) -> Int {
-        var visible = 0
-        for i in rows.indices.reversed() {
-            if !vm.showConnectionMessages {
-                switch rows[i].kind {
-                case .note(let m) where vm.isQuietNote(m): continue
-                case .message where vm.isGreeting(rows[i].messageIndex): continue
-                default: break
-                }
-            }
-            visible += 1
-            if visible == 6 { return i }
-        }
-        return rows.startIndex
-    }
-
     private func jumpToLatest() {
         highlightedRow = nil
         readingHistory = false
@@ -167,22 +141,24 @@ struct ConversationTranscript: View {
 /// markdown views for offscreen messages to find out which kind of row each one is.
 struct ConversationRows: View {
     let vm: SessionViewModel
-    let rows: ArraySlice<ConversationLayout.Row>
     var highlightedRow: Int?
     var topTick: Binding<Int>?
 
     var body: some View {
-        ForEach(rows) { row in
-            ConversationRow(vm: vm, row: row)
+        ForEach(vm.conversation.rows) { row in
+            // Give the lazy stack a single stable child even when a connection note is hidden.
+            VStack(spacing: 0) { ConversationRow(vm: vm, row: row) }
                 // Track the row crossing the top of the viewport. Using a scroll target
                 // layout here re-pins a reader to the bottom on incoming messages.
-                .onGeometryChange(for: Bool.self) { proxy in
-                    // While following, the last tick is active regardless of row frames.
-                    guard topTick != nil else { return false }
-                    let frame = proxy.frame(in: .scrollView)
-                    return frame.minY <= 15 && frame.maxY > 15
-                } action: { atTop in
-                    if atTop { topTick?.wrappedValue = row.momentIndex }
+                .background {
+                    if let topTick {
+                        Color.clear.onGeometryChange(for: Bool.self) { proxy in
+                            let frame = proxy.frame(in: .scrollView)
+                            return frame.minY <= 15 && frame.maxY > 15
+                        } action: { atTop in
+                            if atTop { topTick.wrappedValue = row.momentIndex }
+                        }
+                    }
                 }
                 .background {
                     if highlightedRow == row.id {

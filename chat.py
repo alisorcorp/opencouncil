@@ -43,15 +43,47 @@ DEFAULT_CHAT_ARGS = {"claude": ["--permission-mode", "acceptEdits", "--allow-dan
                      "kimi": ["--yolo"],
                      "pi": ["--no-session", "--offline"]}
 WRAP_RE = re.compile(r"\bwrap(?:ping)?\s+(?:it|this|things)?\s*up\b|^/wrap\b", re.I)
-# The `@` must open a word (start of string or after whitespace), so an address or handle that contains a
-# member name -- jane@claude.ai, github.com/@codex -- is not read as a mention. A mention narrows delivery to
-# the named members, so a false one silently drops everyone else; a missed one just broadcasts (the default),
-# so the boundary errs toward broadcasting. Kept identical to Mentions.swift.
+# Keep the original, literal handle syntax for clients that import the low-level Bus.
 MENTION_RE = re.compile(r"(?<!\S)@([a-z][a-z0-9_-]*)", re.I)
+
+# Match the Mac app's Mentions.swift. Both implementations run the same routing fixtures.
+# A quote cannot close on an apostrophe in a contraction or at the start of 'em.
+_INLINE_CODE = r"`+[^`\r\n]+`+(?!`)"
+_MENTION_SCAN = re.compile(
+    r"^[ \t]*(?:>[^\r\n]*|(`{3,}|~{3,})([^`\r\n]*)(?=\r?$))"
+    r"|(`+)"
+    rf'|(?<!\w)(?:"(?:[^"\r\n`]|{_INLINE_CODE})*"|“(?:[^”\r\n`]|{_INLINE_CODE})*”'
+    rf"|'(?:[^'\r\n`]|(?<=\w)'(?=\w)|{_INLINE_CODE})*'(?!\w)"
+    rf"|‘(?:[^’\r\n`]|(?<=\w)’(?=\w)|{_INLINE_CODE})*’(?!\w))"
+    r"|(?<!\S)@([a-zA-Z0-9_-]+)(?![a-zA-Z0-9_/-])", re.MULTILINE,
+)
 WHITE = "\033[97m"
 
 
 # --------------------------------------------------------------------- bus ---
+def mention_matches(text: str):
+    """Yield complete handles in prose, in source order. Code and quotations stay literal."""
+    if "@" not in text:
+        return
+    fence = None
+    ticks = None
+    for match in _MENTION_SCAN.finditer(text):
+        marker, tail, delimiter, name = match.groups()
+        if marker:
+            if fence is None:
+                fence, ticks = marker, None
+            elif marker.startswith(fence) and not tail.strip():
+                fence = None
+        elif fence is None:
+            if delimiter:
+                if ticks is None:
+                    ticks = delimiter
+                elif ticks == delimiter:
+                    ticks = None
+            elif ticks is None and name:
+                yield match
+
+
 def readable(text: str) -> str:
     """Bytes that were never valid UTF-8 reach argv as lone surrogates (PEP 383) — a shell that ate half a
     multi-byte character while expanding an unquoted $ is the way this happens. json.dumps writes them without
@@ -121,6 +153,24 @@ class Bus:
             return C.GREY
 
 
+class ChatBus(Bus):
+    """Council chat commands route prose, leaving code and quoted addresses literal."""
+
+    def mentions(self, text: str) -> list[str]:
+        roster = {member.lower(): member for member in reversed(self.members)}
+        if "deepseek" in roster:
+            roster.setdefault("dsh", roster["deepseek"])
+        roster[USER] = USER
+        found = {}
+        for match in mention_matches(text):
+            name = match[4].lower()
+            if name in ("all", "everyone"):
+                found.update(dict.fromkeys(self.members))
+            elif name in roster:
+                found[roster[name]] = None
+        return list(found)
+
+
 def resolve_chat(arg: str | None) -> pathlib.Path:
     p = arg or os.environ.get("COUNCIL_CHAT") or str(CHATS / "current")
     d = pathlib.Path(p).expanduser()
@@ -142,7 +192,11 @@ def render(bus: Bus, msg: dict, width: int) -> str:
     shown = "you" if name == USER else name
     head = f"{C.DIM}{ts}{C.RESET} {color}{C.BOLD}{shown:<7}{C.RESET} "
     indent = " " * 14
-    body = MENTION_RE.sub(lambda m: f"{C.BOLD}@{m.group(1)}{C.RESET}", msg["text"])
+    parts, start = [], 0
+    for match in mention_matches(msg["text"]):
+        parts.extend((msg["text"][start:match.start()], C.BOLD, match[0], C.RESET))
+        start = match.end()
+    body = "".join(parts) + msg["text"][start:]
     lines = []
     for para in body.split("\n"):
         if not para.strip():
@@ -602,7 +656,7 @@ def cmd_chat_ui(args) -> int:
     from prompt_toolkit.formatted_text import ANSI
     from prompt_toolkit.patch_stdout import patch_stdout
 
-    bus = Bus(resolve_chat(args.chat))
+    bus = ChatBus(resolve_chat(args.chat))
     width = shutil.get_terminal_size((100, 30)).columns
 
     def printer(m):
@@ -702,7 +756,7 @@ def unwrap_post(reply: str, name: str) -> str:
 
 # ------------------------------------------------------------- or-agent ---
 def cmd_or_agent(args) -> int:
-    bus = Bus(resolve_chat(args.chat))
+    bus = ChatBus(resolve_chat(args.chat))
     name = args.name
     m = bus.cfg["members"][name]
     color = bus.color(name)
@@ -1068,7 +1122,7 @@ def cmd_session_arrange(args) -> int:
     name = args.name
     sdir, sock = session_paths(name)
     os.environ.update(HERDR_ENV="1", HERDR_SESSION=name, HERDR_SOCKET_PATH=str(sock))
-    bus = Bus(resolve_chat(args.chat))
+    bus = ChatBus(resolve_chat(args.chat))
     C.out(f"{dt.datetime.now().isoformat(timespec='seconds')} arranging chat {bus.dir} in session {name}")
     # The attaching client creates (and may recreate) the first workspace while it starts up,
     # so wait until the pane set has been stable for a few seconds before touching it.
@@ -1191,7 +1245,7 @@ def _tag_peer_addresses(text: str, sender: str, bus: Bus) -> str:
 
 
 def cmd_post(args) -> int:
-    bus = Bus(resolve_chat(args.chat))
+    bus = ChatBus(resolve_chat(args.chat))
     sender = args.sender.lower()
     if sender not in bus.members and sender not in (USER, SYSTEM):
         sys.exit(f"unknown sender '{sender}'; members: {', '.join(bus.members)}")

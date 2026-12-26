@@ -8,7 +8,7 @@ final class VerdictPromptsTests: XCTestCase {
         let source = try councilPySource()
         XCTAssertEqual(pythonLiteral("MEMBER_SYSTEM", in: source), VerdictPrompts.memberSystem)
         XCTAssertEqual(pythonLiteral("CRITIQUE_PROMPT", in: source), VerdictPrompts.critiquePrompt)
-        XCTAssertEqual(pythonLiteral("MODERATOR_SYSTEM", in: source), VerdictPrompts.moderatorSystem)
+        XCTAssertEqual(pythonLiteral("MODERATOR_SYSTEM", in: source), VerdictPrompts.moderatorTemplate)
         XCTAssertEqual(pythonLiteral("MODERATOR_PROMPT", in: source), VerdictPrompts.moderatorPrompt)
     }
 

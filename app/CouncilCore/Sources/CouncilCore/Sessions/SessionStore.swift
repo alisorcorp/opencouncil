@@ -151,11 +151,13 @@ public struct SessionStore: Sendable {
         let created = MessageTime.parse(cfg.created)
         let verdictURL = directory.appendingPathComponent("verdict.md")
         let verdict = try? String(contentsOf: verdictURL, encoding: .utf8)
-        let last = cfg.latestFinished(in: directory) ?? created
+        // A redo inherits the timestamps of its source answers, which can be months older.
+        let last = cfg.verdictSource == nil ? (cfg.latestFinished(in: directory) ?? created) : created
+        let title = cfg.verdictSource == nil ? cfg.questionPreview : "Redo · " + cfg.questionPreview
         var labels: [String: String] = [:]
         for (name, m) in cfg.members { labels[name] = m.label ?? name }
         return SessionSummary(id: directory.lastPathComponent, directory: directory, kind: .verdict,
-                              title: cfg.questionPreview, created: created, lastActivity: last,
+                              title: title, created: created, lastActivity: last,
                               memberOrder: cfg.order, memberLabels: labels, messageCount: 0,
                               score: verdict.flatMap(ConsensusScore.parse), hasVerdict: verdict != nil, cwd: nil)
     }

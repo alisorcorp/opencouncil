@@ -21,6 +21,27 @@ class PeerTagTests(unittest.TestCase):
         with (self.chat / "deliveries.jsonl").open("a") as f:
             print(json.dumps({"member": name, **fields}), file=f)
 
+    def test_swift_routing_fixtures(self):
+        # Use ChatBus directly here so CRLF lines reach the parser unchanged.
+        from unittest.mock import patch
+        root = Path(__file__).resolve().parents[3]
+        with patch.object(sys, "path", [str(root), *sys.path]):
+            from chat import ChatBus
+        examples = root / "app/CouncilCore/Tests/CouncilCoreTests/Fixtures/mentions.json"
+        bus = ChatBus(self.chat)
+        roster = bus.members
+        for case in json.loads(examples.read_text()):
+            bus.cfg["order"] = case.get("members", roster)
+            for newline in ("\n", "\r\n"):
+                text = case["text"].replace("\n", newline)
+                with self.subTest(text=text):
+                    self.assertEqual(bus.mentions(text), case["to"])
+
+    def test_a_quoted_all_hands_never_expands_a_targeted_member_post(self):
+        self.turn(autoTagPeers=True)
+        text = 'For @dsh only.\n> @all please review\nThey said "ask @codex".'
+        self.assertEqual(self.post(text), (text, ["deepseek"]))
+
     def post(self, text, sender="claude", pinned=True):
         command = Path(__file__).resolve().parents[3] / "council.py"
         env = dict(os.environ, COUNCIL_CHAT=str(self.chat), COUNCIL_AS=sender if pinned else "")

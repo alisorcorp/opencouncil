@@ -237,16 +237,18 @@ class Run:
 
     def done(self, name: str, rnd: int) -> dict | None:
         p = self.done_path(name, rnd)
-        if not p.exists():
-            return None
         try:
-            return json.loads(p.read_text())
-        except ValueError:
+            record = json.loads(p.read_text())
+        except (OSError, ValueError):
             return None
+        return record if isinstance(record, dict) and isinstance(record.get("status"), str) else None
 
     def answer(self, name: str, rnd: int) -> str:
         p = self.answer_path(name, rnd)
-        return p.read_text() if p.exists() else ""
+        try:
+            return p.read_text()
+        except (OSError, UnicodeError):
+            return ""
 
     def color(self, name: str) -> str:
         return PALETTE[self.order.index(name) % len(PALETTE)]
@@ -633,6 +635,10 @@ def _run_stream(make_iter, waiting_msg: str) -> tuple[str, str | None, float]:
     in_think = False
     try:
         for kind, chunk in make_iter():
+            if kind == "cancelled":
+                # Partial text can be displayed, but must not count as a finished answer.
+                err = chunk or "Reply stopped."
+                break
             if not chunk and kind != "error":
                 continue
             if not first.is_set():
@@ -697,7 +703,7 @@ This is round {rnd} of {rounds}. Below are the other council members' previous a
 {own}"""
 
 MODERATOR_SYSTEM = """\
-You are the moderator of a council of AI models. Each member answered the same question independently{rounds_note}. Your job is to produce one merged verdict and to name the disagreements plainly. Do not add claims no member made unless you label them as your own view. Do not soften disagreements into vague consensus.
+You are the moderator of a council of AI models. {participation} Your job is to produce one merged verdict and to name the disagreements plainly. Do not add claims no member made unless you label them as your own view. Do not soften disagreements into vague consensus.
 
 Write in Markdown with exactly these sections:
 
@@ -714,7 +720,7 @@ One bullet per disagreement, formatted **topic** — what each side says (cite m
 One line per member: what it uniquely contributed, and anything it got wrong.
 
 ## Consensus
-A line of the exact form `Score: NN/100` followed by one sentence explaining it. 100 means all members give substantively the same answer; around 50 means they agree on the core but differ on important specifics; below 30 means fundamentally different answers. A low score signals the reader should weigh the disagreements themselves."""
+A line of the exact form `Score: NN/100` followed by one sentence explaining it. 100 means {scoring_group} give substantively the same answer; around 50 means they agree on the core but differ on important specifics; below 30 means fundamentally different answers. A low score signals the reader should weigh the disagreements themselves."""
 
 MODERATOR_PROMPT = """\
 # Question put to the council
@@ -743,21 +749,73 @@ def member_prompt(run: Run, name: str, rnd: int) -> tuple[str, str]:
     return system, user
 
 
-def moderator_prompt(run: Run) -> tuple[str, str]:
+def latest_answers(run: Run) -> dict[str, tuple[int, str]]:
+    """One committed answer per member. A partial file left by a failed turn is not an answer."""
+    answers = {}
+    for member in dict.fromkeys(run.order):
+        for rnd in range(run.rounds, 0, -1):
+            if (run.done(member, rnd) or {}).get("status") != "ok":
+                continue
+            text = run.answer(member, rnd)
+            if text.strip():
+                answers[member] = (rnd, text)
+                break
+    return answers
+
+
+def moderator_prompt(run: Run, answers: dict[str, tuple[int, str]] | None = None) -> tuple[str, str]:
+    """Keep the single-round and fully answered prompts in sync with VerdictPrompts.swift."""
+    if answers is None:
+        answers = latest_answers(run)
+    order = list(dict.fromkeys(run.order))
     r = run.rounds
-    rounds_note = f", then critiqued each other's answers over {r} rounds" if r > 1 else ""
-    system = MODERATOR_SYSTEM.format(rounds_note=rounds_note)
-    answers = []
-    for m in run.order:
-        d = run.done(m, r) or {}
-        label = run.display(m)
-        a = run.answer(m, r)
-        if d.get("status") != "ok" or not a:
-            a = f"(no answer: {d.get('error') or 'member did not finish'})"
-        answers.append(f"## {label}\n\n{a}")
-    user = MODERATOR_PROMPT.format(question=run.question,
-                                   round_note=f" (final round {r} of {r})" if r > 1 else "",
-                                   answers="\n\n".join(answers))
+    final_count = sum(rnd == r for rnd, _ in answers.values())
+    partial = r > 1 and final_count < len(order)
+    sections = []
+    scoring_group = "all members"
+    if partial:
+        participation = ("Members were asked for independent answers in round 1 and revisions in later rounds. "
+                         f"Some did not finish all {r} planned rounds.")
+        round_note = f" (latest available, {r} rounds planned)"
+        if final_count >= 2:
+            scoring_group = "all final-round respondents"
+            scoring = "Score agreement among final-round answers only."
+        else:
+            scoring_group = "all members with usable answers"
+            scoring = ("Fewer than two members answered the final round. Score the available positions "
+                       "provisionally and explain that final-round consensus cannot be established.")
+        sections.append("Each member appears once with their latest usable answer, if any. Credit earlier "
+                        "contributions in Member notes and cite their round. Never count an earlier answer as a "
+                        "final-round vote or infer agreement, disagreement or withdrawal from silence. " + scoring)
+    else:
+        note = f", then critiqued each other's answers over {r} rounds" if r > 1 else ""
+        participation = f"Each member answered the same question independently{note}."
+        round_note = f" (final round {r} of {r})" if r > 1 else ""
+    for member in order:
+        last, text = answers.get(member, (0, ""))
+        parts = [f"## {run.display(member)}"]
+        if partial:
+            status = [f"Answer from round {last} of {r}." if last else "No usable answer recorded."]
+            if 0 < last < r:
+                status.append("No later revision.")
+            for rnd in range(last + 1, r + 1):
+                done = run.done(member, rnd)
+                if not done:
+                    status.append(f"No result recorded for round {rnd}.")
+                elif done.get("status") == "ok":
+                    status.append(f"Round {rnd} has no usable text.")
+                else:
+                    status.append(f"Round {rnd} failed.")
+            parts.append(" ".join(status))
+        elif not last:
+            # Diagnostics can identify an anonymous member or contain local paths.
+            error = None if run.anonymous else (run.done(member, r) or {}).get("error")
+            parts.append(f"(no answer: {error or 'member did not finish'})")
+        if last:
+            parts.append(text)
+        sections.append("\n\n".join(parts))
+    system = MODERATOR_SYSTEM.format(participation=participation, scoring_group=scoring_group)
+    user = MODERATOR_PROMPT.format(question=run.question, round_note=round_note, answers="\n\n".join(sections))
     return system, user
 
 
@@ -826,7 +884,7 @@ def wait_for_done(run: Run, names: list[str], rnd: int, prefix: str = "waiting",
             if d is None:
                 line = f"  {c}{SPIN[(i + names.index(m)) % len(SPIN)]}{RESET} {label:<28}{DIM}working{RESET}"
             elif d.get("status") == "ok":
-                line = f"  {GREEN}✓{RESET} {label:<28}{DIM}{fmt_secs(d['elapsed'])} · {d['words']} words{RESET}"
+                line = f"  {GREEN}✓{RESET} {label:<28}{DIM}{fmt_secs(d.get('elapsed') or 0)} · {d.get('words') or 0} words{RESET}"
             else:
                 line = f"  {RED}✗{RESET} {label:<28}{RED}{(d.get('error') or 'failed')[:60]}{RESET}"
             out(line + "\033[K")
@@ -848,8 +906,10 @@ def cmd_moderate(args) -> int:
         f"{run.rounds} round{'s' if run.rounds > 1 else ''}{' · anonymous' if run.anonymous else ''}{RESET}")
     out(f"{DIM}{run.cfg['question_preview']}{RESET}")
     out(rule(MAGENTA))
-    states = wait_for_done(run, run.order, run.rounds, prefix="waiting for the council")
-    ok = [m for m in run.order if states.get(m, {}).get("status") == "ok"]
+    # In a redo the saved rounds are final. No members will be launched to fill in missing replies.
+    if not run.cfg.get("verdict_source"):
+        wait_for_done(run, run.order, run.rounds, prefix="waiting for the council")
+    ok = latest_answers(run)
     if len(ok) < 2:
         out(f"{RED}only {len(ok)} member(s) answered; nothing to synthesize.{RESET}")
         write_transcript(run, "")
@@ -857,7 +917,7 @@ def cmd_moderate(args) -> int:
     if len(ok) < len(run.order):
         out(f"{YELLOW}synthesizing from {len(ok)} of {len(run.order)} members{RESET}")
     out(f"\n{MAGENTA}{BOLD}── verdict ──{RESET}\n")
-    system, user = moderator_prompt(run)
+    system, user = moderator_prompt(run, ok)
     verdict, err, elapsed = run_backend(mod, system, user, run.dir, MAGENTA, waiting_msg="synthesizing")
     out()
     if err:
@@ -915,7 +975,7 @@ def write_transcript(run: Run, verdict: str) -> None:
         for m in run.order:
             d = run.done(m, r) or {}
             title = run.members[m]["label"] + (f" (as {run.members[m]['alias']})" if run.anonymous else "")
-            meta = f"{fmt_secs(d['elapsed'])} · {d.get('words', 0)} words" if d else "no result"
+            meta = f"{fmt_secs(d.get('elapsed') or 0)} · {d.get('words', 0)} words" if d else "no result"
             if d and d.get("status") != "ok":
                 meta += f" · FAILED: {d.get('error')}"
             lines += [f"## {title}", "", f"_{meta}_", "", run.answer(m, r).rstrip() or "(no answer)", ""]

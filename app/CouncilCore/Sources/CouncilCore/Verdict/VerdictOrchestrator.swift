@@ -71,11 +71,17 @@ public struct VerdictOrchestrator: Sendable {
     public init(question: String, order: [String], rounds: Int, length: String, moderator: String,
                 displays: [String: String] = [:], answers: [Int: [String: Answer]] = [:],
                 timings: Timings = Timings(), anonymous: Bool = false) {
+        self.init(question: question, history: VerdictHistory(order: order, rounds: rounds, records: answers),
+                  length: length, moderator: moderator, displays: displays, timings: timings, anonymous: anonymous)
+    }
+
+    private init(question: String, history: VerdictHistory, length: String, moderator: String,
+                 displays: [String: String], timings: Timings, anonymous: Bool) {
         self.question = question
         self.length = length
         self.moderator = moderator
         self.displays = displays
-        self.history = VerdictHistory(order: order, rounds: rounds, records: answers)
+        self.history = history
         self.timings = timings
         self.anonymous = anonymous
     }
@@ -85,9 +91,8 @@ public struct VerdictOrchestrator: Sendable {
         let history = VerdictHistory(run: run)
         var displays: [String: String] = [:]
         for member in history.order { displays[member] = run.display(member) }
-        self.init(question: run.question, order: history.order, rounds: history.rounds, length: run.length,
-                  moderator: run.moderatorName, displays: displays, answers: history.records, timings: timings,
-                  anonymous: run.anonymous)
+        self.init(question: run.question, history: history, length: run.length, moderator: run.moderatorName,
+                  displays: displays, timings: timings, anonymous: run.anonymous)
         // A run that already ended does not begin again. Without this a completed directory would be read as
         // "every answer is in", and the moderator would be asked to synthesize a verdict it already wrote.
         let state = RunState.read(history, verdict: run.verdict)

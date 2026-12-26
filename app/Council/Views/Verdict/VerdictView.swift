@@ -28,7 +28,9 @@ struct VerdictView: View {
 
     private var subtitle: String {
         guard let v = vm.verdict else { return vm.loadError ?? "Loading…" }
-        var parts = ["\(v.config.order.count) members", "moderator \(v.moderatorLabel)"]
+        let members = v.config.verdictSource == nil ? "\(v.config.order.count) members" :
+            "Saved answers from \(v.state.answered.count) members"
+        var parts = [members, "moderator \(v.moderatorLabel)"]
         if v.config.rounds > 1 { parts.append("\(v.config.rounds) rounds") }
         if v.config.anonymous { parts.append("anonymous") }
         if vm.isLive { parts.append("live") }
@@ -321,6 +323,8 @@ private struct RoundSection: View {
 private struct ModeratorCard: View {
     let content: VerdictContent
     var vm: SessionViewModel? = nil
+    @Environment(SessionsModel.self) private var sessions: SessionsModel?
+    @State private var showingRedo = false
 
     private var isModerating: Bool {
         if case .moderating? = vm?.runPhase { return true }
@@ -358,6 +362,24 @@ private struct ModeratorCard: View {
                 if case .moderatorFailed = content.state.phase, let vm {
                     Button("Retry moderator") { vm.retryModerator() }
                         .controlSize(.small)
+                } else if content.state.isComplete, let vm, !vm.isLive, let sessions {
+                    HStack(spacing: 12) {
+                        if content.state.answered.count >= RunState.minimumAnswers, let factory = vm.verdictFactory {
+                            Button { showingRedo = true } label: {
+                                Label("Redo verdict…", systemImage: "arrow.clockwise")
+                            }
+                            .help("Ask one moderator to review the saved answers in a new run")
+                            .sheet(isPresented: $showingRedo) {
+                                RedoVerdictSheet(source: vm.summary, preferred: content.config.moderator.name,
+                                                 sessions: sessions, factory: factory)
+                            }
+                        }
+                        if let id = content.config.verdictSource, sessions.summary(for: id)?.kind == .verdict {
+                            Button("Open original") { sessions.selectedID = id }
+                                .buttonStyle(.link)
+                        }
+                    }
+                    .controlSize(.small)
                 }
             } else {
                 Text("The moderator has not produced a verdict.").italic().foregroundStyle(.secondary)

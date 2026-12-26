@@ -15,6 +15,10 @@ Older state files default to normal launch and no held question. Search reads lo
 files on demand. Results carry message anchors or verdict round and member IDs. A chat validates the
 anchor after replay, reveals the target if collapsed and scrolls once the viewport is ready.
 
+The transcript and its summary share one lazy vertical stack. Each log row has a stable container,
+including hidden notes. Textual measures prose on the first pass. Keeping a separately measured tail
+or inserting empty text before parsing can make SwiftUI recycle rows repeatedly during a scroll.
+
 ```bash
 app/build.sh                  # generate the Xcode project from app/project.yml and build Debug
 app/build.sh test             # CouncilCore and macOS app tests
@@ -86,6 +90,8 @@ from the budget and is skipped while wrapping up.
 
 The composer and send preflight share `ComposerRouting`. An unknown handle needs an explicit
 choice before sending. `@dsh` expands to `@deepseek` if there is no member named `dsh`.
+The terminal chat and `council post` use `ChatBus` for the same Markdown and quotation rules.
+Both parsers run the examples in `CouncilCore/Tests/CouncilCoreTests/Fixtures/mentions.json`.
 All members still share the log.
 
 An independent question uses the same bus record. The runtime matches the exact appended message
@@ -115,6 +121,11 @@ and its round. An earlier position does not count as a final-round vote. Quittin
 which asks only for the missing answers. A moderator that gave
 up offers Retry, which keeps every answer. The members' own bus, events and ledger live in a hidden `.app/`
 folder inside the run, so the run directory holds only what the CLI would have put there.
+
+**Redo verdict** creates a separate run from the saved question and completed round records.
+It preserves the original order, aliases and labels, even if a member has since left the roster.
+The new config’s `verdict_source` identifies the source run and marks the copied rounds as final.
+Only the selected moderator gets a terminal, including after an interruption.
 
 Runs the app creates take only members it can host as terminals. An `openai` member's credentials live in
 `council.toml` under keys the app doesn't model.

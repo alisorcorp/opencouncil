@@ -42,8 +42,11 @@ public enum VerdictPrompts {
         participation: "Each member answered the same question independently{rounds_note}.")
 
     private static func moderatorInstructions(participation: String, scoringGroup: String = "all members") -> String {
-    """
-    You are the moderator of a council of AI models. \(participation) Your job is to produce one merged verdict and to name the disagreements plainly. Do not add claims no member made unless you label them as your own view. Do not soften disagreements into vague consensus.
+        fill(moderatorTemplate, ["participation": participation, "scoring_group": scoringGroup])
+    }
+
+    static let moderatorTemplate = """
+    You are the moderator of a council of AI models. {participation} Your job is to produce one merged verdict and to name the disagreements plainly. Do not add claims no member made unless you label them as your own view. Do not soften disagreements into vague consensus.
 
     Write in Markdown with exactly these sections:
 
@@ -60,9 +63,8 @@ public enum VerdictPrompts {
     One line per member: what it uniquely contributed, and anything it got wrong.
 
     ## Consensus
-    A line of the exact form `Score: NN/100` followed by one sentence explaining it. 100 means \(scoringGroup) give substantively the same answer; around 50 means they agree on the core but differ on important specifics; below 30 means fundamentally different answers. A low score signals the reader should weigh the disagreements themselves.
+    A line of the exact form `Score: NN/100` followed by one sentence explaining it. 100 means {scoring_group} give substantively the same answer; around 50 means they agree on the core but differ on important specifics; below 30 means fundamentally different answers. A low score signals the reader should weigh the disagreements themselves.
     """
-    }
 
     public static let moderatorPrompt = """
     # Question put to the council

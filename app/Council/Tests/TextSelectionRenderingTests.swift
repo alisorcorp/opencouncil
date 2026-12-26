@@ -8,6 +8,16 @@ import XCTest
 /// if the geometry fix disconnected the view from changes to the selected range.
 final class TextSelectionRenderingTests: XCTestCase {
     @MainActor
+    func testMarkdownHasItsWrappedHeightOnTheFirstMeasurement() {
+        // A lazy stack can discard a row before the next run-loop pass. Its
+        // very first proposal must already measure the real paragraphs.
+        let text = String(repeating: "Delivery is **Friday**. Ask @codex about the schedule. ", count: 12)
+        let host = NSHostingView(rootView: MessageMarkdown(text: text, members: ["codex"])
+            .frame(width: 360).fixedSize(horizontal: false, vertical: true))
+        XCTAssertGreaterThan(host.fittingSize.height, 150)
+    }
+
+    @MainActor
     func testSelectionPaintsAndClearsAfterReflow() async throws {
         let text = "Selection must stay visible when this message wraps onto several lines after the window becomes narrower."
         let host = NSHostingView(rootView:

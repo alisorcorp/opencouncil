@@ -42,7 +42,8 @@ Open Council is a macOS app. The [terminal client](CLI.md) runs its own roster i
   the changes independently.
 - Choose a **lean Claude launch** per chat. View token counts and any costs reported by each member.
 - Connection greetings collapse into one line and members can quietly sit out a turn.
-- Fixed blank chats on reopen and missing earlier answers in multi-round verdicts, plus other bug fixes.
+- **Redo verdict** asks one moderator to review saved answers and keeps both verdicts.
+- Fixed blank chats on reopen, a freeze when scrolling through summaries and other bugs.
 
 ## What you need
 
@@ -152,6 +153,10 @@ members. They reconnect when you send a message or request a check.
   the consensus** below the conversation, then pick a member. Each request asks for one reply.
   If members are stopped, they’ll start first. Click **Show details** to follow citations back
   to the messages. **Save decision** opens the summary as an editable draft.
+- **Redo verdict.** Open a completed verdict, click **Redo verdict…** below it and choose a moderator.
+  **Run moderator** starts one turn using the original question and the latest successful answer
+  from each member. The new verdict has its own entry in the sidebar. Click **Open original** to
+  compare it with the previous one.
 - **Search.** Press ⌘F to find chat and verdict titles, questions, replies and moderator verdicts,
   even with the sidebar hidden. Use ↑ and ↓ to select a result and Return to jump to it.
   Escape clears the search.
@@ -211,9 +216,9 @@ answer in that member's terminal. Claude Code does the same in a folder it hasn'
 override that's supposed to pre-approve this, and it doesn't work: tested against codex-cli 0.154.0, the dialog
 appears anyway. Answering it once per folder is enough, since Codex remembers.
 
-**Occasional pauses.** Earlier versions sometimes froze for several seconds as replies arrived.
-Stack samples pointed to SwiftUI laying out message text. The v2.1 replay tests haven’t reproduced
-that freeze during replies. Resizing the window while jumping through a long chat can still cause a pause.
+**Occasional pauses.** In v2.1.1, Council measures message text on the first layout and keeps the
+conversation in one scrolling list. This addresses a freeze when expanding a summary and scrolling
+through replies. Resizing the window while jumping through a long chat can still cause a pause.
 
 If the main thread takes more than 1.5 seconds to answer a check, Council tries to save a stack sample
 at `~/Library/Logs/Council/stall-*.txt`. If you report a freeze, describe what you were doing. Check

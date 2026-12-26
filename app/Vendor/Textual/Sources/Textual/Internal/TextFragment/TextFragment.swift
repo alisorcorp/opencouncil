@@ -36,18 +36,27 @@ struct TextFragment<Content: AttributedStringProtocol>: View {
   }
 
   var body: some View {
-    text
-      .customAttribute(TextFragmentAttribute())
-      .onGeometryChange(for: CGSize?.self, of: \.textContainerSize) { size in
-        guard let size, let textBuilder else { return }
-        textBuilder.sizeChanged(size, environment: textEnvironment)
+    let attachments = content.attachments()
+    Group {
+      if attachments.isEmpty {
+        // Plain text and links have no geometry-dependent placeholders.
+        Text(attributedString: content, in: textEnvironment)
+          .customAttribute(TextFragmentAttribute())
+      } else {
+        text
+          .customAttribute(TextFragmentAttribute())
+          .onGeometryChange(for: CGSize?.self, of: \.textContainerSize) { size in
+            guard let size, let textBuilder else { return }
+            textBuilder.sizeChanged(size, environment: textEnvironment)
+          }
+          .onChange(of: content, initial: true) { _, newValue in
+            self.textBuilder = TextBuilder(newValue, environment: textEnvironment)
+          }
       }
-      .onChange(of: content, initial: true) { _, newValue in
-        self.textBuilder = TextBuilder(newValue, environment: textEnvironment)
-      }
-      .modifier(TextSelectionBackground())
-      .modifier(AttachmentOverlay(attachments: content.attachments()))
-      .modifier(TextLinkInteraction())
+    }
+    .modifier(TextSelectionBackground())
+    .modifier(AttachmentOverlay(attachments: attachments))
+    .modifier(TextLinkInteraction())
   }
 
   private var text: Text {

@@ -544,6 +544,29 @@ SEEDMOD
 }
 
 
+run_verdictredo() {
+  echo "redo: only the moderator starts, even with missing results in the saved rounds"
+  run=$(new_run verdictredo 2 1)
+  python3 - "$run" <<'SEEDREDO'
+import json, sys
+from pathlib import Path
+run = Path(sys.argv[1])
+config = run / "config.json"
+cfg = json.loads(config.read_text())
+cfg["verdict_source"] = "older_run"
+config.write_text(json.dumps(cfg))
+for name, rnd in [("claude", 1), ("codex", 1), ("codex", 2)]:
+    base = run / f"r{rnd}" / name
+    base.with_suffix(".md").write_text(f"Saved answer {rnd}")
+    base.with_suffix(".done").write_text(json.dumps({"status": "ok", "elapsed": 1.5, "words": 3}))
+SEEDREDO
+  ask "$run" 60
+  checkrun "$run" "verdict and 'Score: 73/100' in verdict" "the new verdict is scored"
+  checkrun "$run" "json.loads(read('.app/config.json'))['order'] == ['deepseek']" "only the moderator has a terminal"
+  checkrun "$run" "len(dones) == 3 and answer('claude') == 'Saved answer 1' and answer('codex', 2) == 'Saved answer 2'" \
+        "the saved replies stay intact and missing rounds are not repeated"
+}
+
 run_retryfailed() {
   echo "retry: a member that gave up is relaunched and asked again for what it dropped"
   chat=$(new_chat retryfailed)
@@ -560,7 +583,7 @@ run_retryfailed() {
 }
 for scenario in ${*:-happy dsh nopost unreadable reopened deaf crash slowstart nostart interrupted resumefails blocked permission trust \
                      slots retryfailed verdict verdictrounds verdictsilent verdictnudged verdictunreadable verdictmoderatorunreadable verdictanon verdictresume \
-                     verdictmoderatorretry}; do
+                     verdictmoderatorretry verdictredo}; do
   "run_$scenario"
 done
 

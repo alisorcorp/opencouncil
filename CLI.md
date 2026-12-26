@@ -52,6 +52,8 @@ commands while they think.
 - What you type goes to every member. `@codex …` goes only to Codex.
 - A member's message that mentions someone is delivered to them, and they reply. A message with no mentions is
   visible to everyone but triggers nothing, so exchanges end on their own.
+- Handles inside quoted text, Markdown blockquotes, inline code and fenced code blocks stay literal.
+  Use `@dsh` for DeepSeek unless your roster already has a member named `dsh`.
 - Say "wrap it up" (or `/wrap`) and everyone posts a final position without mentions. Your next message resumes
   normal routing.
 - A budget, 12 member replies per message you send by default, stops runaway loops. `/budget N` changes it.
@@ -82,7 +84,9 @@ council show [run]                                     # print a verdict, -t for
 ```
 
 Members go across the top and the moderator across the bottom. Round 1 answers are independent. With `-r 2` each
-member sees the others' answers, anonymized, and revises before the moderator synthesizes. Runs are saved under
+member sees the others' answers, anonymized, and revises before the moderator synthesizes. The moderator
+uses each member’s last successful answer and identifies earlier rounds. With fewer than two final replies,
+the score is provisional. At least two distinct members must have answered. Runs are saved under
 `runs/`.
 
 `council ask` is the one command that doesn't need herdr. Outside a herdr session it prints "not inside herdr;

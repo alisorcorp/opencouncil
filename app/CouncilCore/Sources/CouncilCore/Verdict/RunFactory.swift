@@ -14,6 +14,7 @@ public struct RunFactory: Sendable {
         case emptyQuestion
         case attachmentUnreadable(String, String)
         case directoryExists(URL)
+        case cannotRedo
 
         public var errorDescription: String? {
             switch self {
@@ -23,6 +24,7 @@ public struct RunFactory: Sendable {
             case .emptyQuestion: return "The question is empty."
             case .attachmentUnreadable(let f, let why): return "Cannot read attachment \(f): \(why)"
             case .directoryExists(let u): return "A run already exists at \(u.lastPathComponent)."
+            case .cannotRedo: return "A redo needs a completed verdict and saved answers from at least two members."
             }
         }
     }
@@ -110,6 +112,51 @@ public struct RunFactory: Sendable {
         return dir
     }
 
+    /// A redo reuses the participants and aliases as they were. Only the new moderator needs to exist
+    /// in today's roster. Never copy a terminal session, its credentials, or the old verdict into the run.
+    @discardableResult
+    public func redoVerdict(from directory: URL, moderator: String, now: Date = Date()) throws -> URL {
+        guard let member = config.members[moderator] else { throw CreateError.unknownMember(moderator) }
+        guard member.isAvailable else { throw CreateError.notHostable(moderator) }
+        let source = try VerdictRun(directory: directory)
+        guard source.order.allSatisfy({ !$0.isEmpty && !$0.contains("/") && $0 != "." && $0 != ".." }),
+              let verdict = source.verdict, !verdict.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CreateError.cannotRedo
+        }
+        let history = VerdictHistory(run: source)
+        let state = RunState.read(history, verdict: verdict)
+        guard state.isComplete, state.answered.count >= RunState.minimumAnswers else { throw CreateError.cannotRedo }
+        let question = source.question
+        guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CreateError.emptyQuestion }
+
+        var cfg = source.config
+        cfg.created = MessageTime.format(now)
+        cfg.verdictSource = directory.lastPathComponent
+        cfg.moderator = RunConfig.Member(name: moderator, backend: member.backendName, label: member.label,
+                                        model: member.model.isEmpty ? nil : member.model, provider: member.provider)
+        let fm = FileManager.default
+        let id = UUID().uuidString.lowercased()
+        let name = "\(ChatSessionFactory.stamp(now))_redo-\(id.prefix(8))_\(ChatSessionFactory.slugify(cfg.questionPreview))"
+        let target = paths.runs.appendingPathComponent(name)
+        let staging = paths.runs.appendingPathComponent(".redo-\(id)")
+        try fm.createDirectory(at: paths.runs, withIntermediateDirectories: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let copy = VerdictRun(directory: staging, config: cfg)
+        try question.write(to: staging.appendingPathComponent("question.md"), atomically: true, encoding: .utf8)
+        for round in 1...history.rounds {
+            try fm.createDirectory(at: staging.appendingPathComponent("r\(round)"), withIntermediateDirectories: false)
+            for (name, answer) in history.records[round] ?? [:] {
+                try copy.record(name, round: round, answer: answer.text, done: answer.done)
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(cfg).write(to: staging.appendingPathComponent("config.json"), options: .atomic)
+        try fm.moveItem(at: staging, to: target)
+        return target
+    }
+
     /// The app's own corner of a run directory. A verdict member is an interactive terminal, so it answers with
     /// `council post`, which needs a chat-shaped `config.json` naming every sender it will accept — and the
     /// moderator is not in a run's `order`, so the run's own config.json cannot be that file. This writes one
@@ -125,8 +172,7 @@ public struct RunFactory: Sendable {
         let dir = runDirectory.appendingPathComponent(Self.sessionsDirectoryName)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let effort = effort ?? config.chat.effort
-        var participants = run.order
-        if let moderator = run.moderator.name, !participants.contains(moderator) { participants.append(moderator) }
+        let participants = run.terminalOrder
         let chats = ChatSessionFactory(paths: paths, config: config)
         let chat = ChatConfig(created: run.created, cwd: cwd.path, title: run.questionPreview,
                               members: chats.buildMembers(participants, effort: effort),

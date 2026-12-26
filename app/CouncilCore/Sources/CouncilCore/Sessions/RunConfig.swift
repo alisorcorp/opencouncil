@@ -30,10 +30,20 @@ public struct RunConfig: Codable, Sendable, Equatable {
     public var anonymous: Bool
     public var length: String?
     public var attachments: [String]?
+    /// A new synthesis of a finished run. The saved rounds are final, even if some replies were missing.
+    public var verdictSource: String?
+
+    /// Historical authors stay on their answers. A redo has just one active participant.
+    public var terminalOrder: [String] {
+        var participants = verdictSource == nil ? order : []
+        if let name = moderator.name, !participants.contains(name) { participants.append(name) }
+        return participants
+    }
 
     enum CodingKeys: String, CodingKey {
         case created, members, order, moderator, rounds, anonymous, length, attachments
         case questionPreview = "question_preview"
+        case verdictSource = "verdict_source"
     }
 
     public init(created: String, questionPreview: String, members: [String: Member], order: [String],

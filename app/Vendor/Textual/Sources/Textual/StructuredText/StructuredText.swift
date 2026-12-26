@@ -102,7 +102,21 @@ import SwiftUI
 /// When you need to parse something other than Markdown, use ``init(_:parser:)`` with a custom
 /// ``MarkupParser`` implementation.
 public struct StructuredText: View {
-  @State private var attributedString = AttributedString()
+  // Lazy rows must have text on their first layout. An initially empty view can
+  // disappear and reappear while the stack is still finding the visible rows.
+  // Keep just this view's last parse, without scheduling another transaction.
+  @State private var parsed = ParsedMarkup()
+
+  @MainActor private final class ParsedMarkup {
+    private var last: (source: String, result: AttributedString)?
+
+    func value(for source: String, parser: any MarkupParser) -> AttributedString {
+      if let last, last.source == source { return last.result }
+      let result = (try? parser.attributedString(for: source)) ?? AttributedString()
+      last = (source, result)
+      return result
+    }
+  }
 
   private let markup: String
   private let parser: any MarkupParser
@@ -116,21 +130,14 @@ public struct StructuredText: View {
   }
 
   public var body: some View {
-    WithAttachments(attributedString) {
+    WithAttachments(parsed.value(for: markup, parser: parser)) {
       BlockContent(content: $0)
         .modifier(TextSelectionInteraction())
         .modifier(TextSelectionCoordination())
     }
     .coordinateSpace(.textContainer)
-    .onChange(of: markup, initial: true) {
-      markupDidChange(markup)
-    }
     // Disable line limit to avoid per-fragment truncation
     .lineLimit(nil)
-  }
-
-  private func markupDidChange(_ markup: String) {
-    self.attributedString = (try? parser.attributedString(for: markup)) ?? .init()
   }
 }
 

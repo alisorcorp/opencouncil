@@ -85,7 +85,7 @@ final class SearchNavigationTests: XCTestCase {
         let first = try makeChat(root, title: "Needle title")
         let bus = Bus(directory: try makeChat(root, title: "Elsewhere"))
         let target = "Needle in the haystack"
-        let middle = 27 // Outside both the initial page and the measured tail.
+        let middle = 27 // Offscreen when opening either end of the chat.
         for i in 0..<60 {
             try bus.appendRaw(Message(id: Int64(i), ts: "2026-01-01T00:00:00", sender: "codex",
                                       text: i == middle ? target : "A separate message \(i)."))
@@ -125,7 +125,7 @@ final class SearchNavigationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertTrue(visible(target, in: host))
 
-        // Find a measured tail row in the same chat, submitting before the
+        // Find the last reply in the same chat, submitting before the
         // debounced body search has had time to publish its first result.
         let last = "A separate message 59."
         XCTAssertFalse(visible(last, in: host))

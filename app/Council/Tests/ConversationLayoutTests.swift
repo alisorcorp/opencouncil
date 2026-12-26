@@ -138,7 +138,7 @@ final class ConversationLayoutTests: XCTestCase {
 
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(shows(lastLine, in: host))
-        // Both the lazy history and the measured end of the conversation are jump targets.
+        // Both ends of the conversation are jump targets.
         vm.jump(to: 5)
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(shows("Reply 5.", in: host))
@@ -222,6 +222,91 @@ final class ConversationLayoutTests: XCTestCase {
         scroll.reflectScrolledClipView(scroll.contentView)
         try await settle(65)
         XCTAssertGreaterThan(document.bounds.height - scroll.documentVisibleRect.maxY, 100)
+    }
+
+    @MainActor
+    func testExpandScrollAndCollapseASummaryAfterLiveReplies() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ts = "2026-09-10T11:36:12"
+        let config = ChatConfig(created: ts, cwd: dir.path, title: "Schedule",
+                                members: ["codex": .init(backend: "codex")], order: ["codex"])
+        try JSONEncoder().encode(config).write(to: dir.appendingPathComponent("config.json"))
+        let bus = Bus(directory: dir)
+        var log = [Message(id: 0, ts: ts, sender: "user", text: "When can we deliver?")]
+        for i in 1...31 {
+            let quiet = i.isMultiple(of: 5)
+            let prose = "Plan \(i). **Friday** works for the first delivery. Allow for a return trip. "
+            log.append(Message(id: Int64(i), ts: ts, sender: quiet ? "system" : "codex",
+                               kind: quiet ? Message.kindNote : Message.kindMessage,
+                               text: quiet ? "codex had nothing to add" : String(repeating: prose, count: 3 + i % 20)))
+        }
+        var check = try CrossCheck.discussion(.summary, reviewer: "codex", messages: log, greetings: [], checks: [])
+        let details = (1...8).map { "- Item \($0). Account for the driver’s return trip. [M2]" }.joined(separator: "\n")
+        let text = "## Recommendation\n- Friday. [M2]\n## Agreement\n\(details)\n## Open questions\n- Last pickup? [M2]"
+        log.append(Message(id: 32, ts: ts, sender: "codex", text: text))
+        check.review.status = .answered
+        check.review.reply = ChatAnchor(index: 32, message: log[32])
+        try CrossCheck.save([check], to: dir)
+        for message in log.prefix(14) { try bus.appendRaw(message) }
+        let vm = SessionViewModel(summary: try XCTUnwrap(SessionStore.chatSummary(directory: dir)))
+        let host = NSHostingView(rootView: ConversationTranscript(vm: vm))
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 1414, height: 682),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        vm.open()
+        defer { window.close(); vm.close() }
+        func settle(_ count: Int) async throws {
+            for _ in 0..<100 where vm.messages.count < count { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(vm.messages.count, count)
+            try await Task.sleep(for: .milliseconds(180))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await settle(14)
+        for message in log.dropFirst(14) {
+            try bus.appendRaw(message)
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        try await settle(log.count)
+        func findScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(findScroll).first
+        }
+        let scroll = try XCTUnwrap(findScroll(host))
+        let document = try XCTUnwrap(scroll.documentView)
+        func offsetFromEnd(_ points: CGFloat) {
+            let y = max(0, document.bounds.height - scroll.contentView.bounds.height - points)
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        func visible(_ text: String, in view: NSView) -> Bool {
+            if let field = view as? NSTextInteractionView, field.model.hasText,
+               field.convert(field.bounds, to: host).intersects(host.bounds) {
+                let model = field.model
+                return model.text(in: .init(start: model.startPosition, end: model.endPosition)).contains(text)
+            }
+            return view.subviews.contains { visible(text, in: $0) }
+        }
+        XCTAssertTrue(visible("Friday.", in: host))
+        for _ in 0..<4 {
+            offsetFromEnd(140)
+            try await Task.sleep(for: .milliseconds(60))
+            vm.expandedReports.insert(check.id)
+            try await settle(log.count)
+            for offset in stride(from: 600, through: 0, by: -60) {
+                offsetFromEnd(CGFloat(offset))
+                try await Task.sleep(for: .milliseconds(12))
+            }
+            try await settle(log.count)
+            XCTAssertTrue(visible("Last pickup?", in: host))
+            vm.expandedReports.remove(check.id)
+            try await settle(log.count)
+            XCTAssertTrue(visible("Friday.", in: host))
+            XCTAssertFalse(visible("Last pickup?", in: host))
+        }
     }
 
     /// Two members posting in the same nanosecond share a message id. Rows keyed by id made `ForEach` draw one

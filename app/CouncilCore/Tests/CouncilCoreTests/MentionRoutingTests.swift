@@ -4,6 +4,21 @@ import XCTest
 final class MentionRoutingTests: XCTestCase {
     private let roster = ["claude", "codex", "deepseek"]
 
+    func testSameRecipientsAsCouncilPost() throws {
+        struct Example: Decodable {
+            let text: String
+            let members: [String]?
+            let to: [String]
+        }
+        let data = try Data(contentsOf: Fixtures.root.appendingPathComponent("mentions.json"))
+        for example in try JSONDecoder().decode([Example].self, from: data) {
+            for newline in ["\n", "\r\n"] {
+                let text = example.text.replacingOccurrences(of: "\n", with: newline)
+                XCTAssertEqual(Mentions.extract(from: text, members: example.members ?? roster), example.to, text)
+            }
+        }
+    }
+
     func testAliasKeepsTheOriginalPostAndDeduplicatesAddresses() throws {
         let dir = try Fixtures.tempDir("alias")
         defer { try? FileManager.default.removeItem(at: dir) }

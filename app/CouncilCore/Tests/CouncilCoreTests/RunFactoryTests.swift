@@ -61,6 +61,88 @@ final class RunFactoryTests: XCTestCase {
         XCTAssertEqual(cfg.moderator.provider, "openrouter", "the moderator has to be launchable from this alone")
     }
 
+    func testRedoPreservesTheOriginalAndOnlyAsksTheNewModerator() throws {
+        let (factory, paths, root) = try factory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try factory.create(question: "When should we go?", members: ["claude", "codex"],
+                                     moderator: "deepseek", rounds: 2, anonymous: true, now: now, shuffle: { $0 })
+        let original = try VerdictRun(directory: dir)
+        try original.record("claude", round: 1, answer: "Saturday", done: RunDone(status: "ok"))
+        try original.record("codex", round: 1, answer: "Friday", done: RunDone(status: "ok"))
+        try original.record("codex", round: 2, answer: "Sunday", done: RunDone(status: "ok"))
+        try original.writeVerdict("Original verdict")
+        try original.writeTranscript(verdict: "Original verdict")
+        try SessionAppState.update(in: dir) { $0.sessionIds = ["codex": "old-secret"] }
+        try factory.prepareSessions(in: dir, cwd: root)
+        let verdict = original.verdict
+        let transcript = try Data(contentsOf: dir.appendingPathComponent("transcript.md"))
+
+        // The member who missed the final round isn't even configured any more.
+        var config = factory.config
+        config.members["claude"] = nil
+        let current = RunFactory(paths: paths, config: config)
+        let later = now.addingTimeInterval(86_400)
+        let target = try current.redoVerdict(from: dir, moderator: "codex", now: later)
+        let copy = try VerdictRun(directory: target)
+        XCTAssertEqual(copy.config.verdictSource, dir.lastPathComponent)
+        XCTAssertEqual(copy.question, original.question)
+        XCTAssertEqual(copy.config.members, original.config.members)
+        XCTAssertEqual(copy.order, original.order)
+        XCTAssertTrue(copy.anonymous)
+        XCTAssertNil(copy.verdict)
+        XCTAssertTrue(SessionAppState.load(from: target).sessionIds.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: RunFactory.sessionsDirectory(of: target).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("transcript.md").path))
+        XCTAssertEqual(SessionStore.runSummary(directory: target)?.lastActivity, later)
+        XCTAssertEqual(RunState.read(copy).phase, .awaitingModerator)
+        let sessions = try current.prepareSessions(in: target, cwd: target)
+        XCTAssertEqual(try ChatConfig.load(from: sessions).order, ["codex"])
+        var resumed = VerdictOrchestrator(run: copy)
+        let effects = resumed.begin(now: later)
+        let prompts = effects.compactMap { effect -> String? in
+            switch effect {
+            case .ask: XCTFail("A redo must never request missing replies")
+            case .moderate(let member, let text):
+                XCTAssertEqual(member, "codex")
+                return text
+            default: break
+            }
+            return nil
+        }
+        XCTAssertEqual(prompts.count, 1)
+        let prompt = try XCTUnwrap(prompts.first)
+        XCTAssertTrue(prompt.contains("Saturday"))
+        XCTAssertTrue(prompt.contains("Sunday"))
+        for hidden in ["Friday", "Original verdict", "Claude", "Codex"] {
+            XCTAssertFalse(prompt.contains(hidden))
+        }
+        try copy.writeVerdict("New verdict")
+        var finished = VerdictOrchestrator(run: copy)
+        XCTAssertEqual(finished.begin(now: later), [])
+        XCTAssertEqual(finished.retryModerator(now: later), [])
+        XCTAssertEqual(original.verdict, verdict)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("transcript.md")), transcript)
+        XCTAssertNil(try RunConfig.load(from: dir).verdictSource)
+        XCTAssertNotEqual(try current.redoVerdict(from: dir, moderator: "codex", now: later), target)
+    }
+
+    func testRedoRequiresAFinishedRunTwoDistinctAnswersAndAHostableModerator() throws {
+        let (factory, paths, root) = try factory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try factory.create(question: "Which day?", members: ["claude", "codex"],
+                                     moderator: "deepseek", now: now)
+        let run = try VerdictRun(directory: dir)
+        try run.record("claude", round: 1, answer: "Sunday", done: RunDone(status: "ok"))
+        try run.writeVerdict("Legacy verdict")
+        XCTAssertThrowsError(try factory.redoVerdict(from: dir, moderator: "codex"))
+        try run.record("codex", round: 1, answer: "Friday", done: RunDone(status: "ok"))
+        XCTAssertThrowsError(try factory.redoVerdict(from: dir, moderator: "local"))
+        XCTAssertThrowsError(try factory.redoVerdict(from: dir, moderator: "missing"))
+        try run.writeVerdict("(moderator failed: offline)")
+        XCTAssertThrowsError(try factory.redoVerdict(from: dir, moderator: "codex"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: paths.runs.path), [dir.lastPathComponent])
+    }
+
     func testAnAnonymousRunHidesWhoIsWho() throws {
         let (factory, _, root) = try factory()
         defer { try? FileManager.default.removeItem(at: root) }

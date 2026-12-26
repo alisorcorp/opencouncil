@@ -41,8 +41,8 @@ public struct Mentions: Sendable {
         Self(in: text, members: members).to
     }
 
-    /// Python's council post does not expand the app's @dsh alias. Only fill
-    /// an empty member envelope, never broaden a supplied recipient list.
+    /// Older versions of council post did not expand @dsh. Fill only an empty
+    /// envelope from those versions and never broaden a supplied recipient list.
     static func memberTargets(for message: Message, roster: [String]) -> [String] {
         guard message.to.isEmpty, roster.contains(message.sender),
               message.text.localizedCaseInsensitiveContains("@dsh"),
@@ -55,10 +55,17 @@ public struct Mentions: Sendable {
     // Scan markup and handles together so all ranges still refer to the unmodified draft.
     // A handle starts at whitespace or the beginning of the string. This leaves email,
     // URLs and scoped package names alone. Include a bare @ for the autocomplete picker.
+    // Within a quotation an inline code span is one literal, including any quote marks inside it.
+    // Never consume a lone backtick, which could be the end of an enclosing code span.
+    private static let inlineCode = #"`+[^`\r\n]+`+(?!`)"#
     private static let scan = try! NSRegularExpression(pattern: [
         #"^[ \t]*(?:>[^\r\n]*|(`{3,}|~{3,})([^`\r\n]*)$)"#,  // quote or fence
         #"(`+)"#,                                            // inline code delimiter
-        #"(?<!\w)(?:"[^"\r\n`]*"|“[^”\r\n`]*”|'[^'\r\n`]*'|‘[^’\r\n`]*’)"#,
+        // An apostrophe inside a word is part of a contraction. It cannot close a
+        // quote, nor can the leading apostrophe in 'em close an earlier 'cause.
+        #"(?<!\w)(?:"(?:[^"\r\n`]|\#(inlineCode))*"|“(?:[^”\r\n`]|\#(inlineCode))*”"#
+            + #"|'(?:[^'\r\n`]|(?<=\w)'(?=\w)|\#(inlineCode))*'(?!\w)"#
+            + #"|‘(?:[^’\r\n`]|(?<=\w)’(?=\w)|\#(inlineCode))*’(?!\w))"#,
         #"(?<!\S)@([a-zA-Z0-9_-]*)(?![a-zA-Z0-9_/-])"#,
     ].joined(separator: "|"), options: [.anchorsMatchLines])
 

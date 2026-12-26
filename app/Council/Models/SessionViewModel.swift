@@ -575,10 +575,15 @@ final class SessionViewModel {
         }
     }
 
+    var verdictFactory: RunFactory? {
+        guard let paths, let councilConfig, summary.kind == .verdict else { return nil }
+        return RunFactory(paths: paths, config: councilConfig)
+    }
+
     /// Asks the council. The same call resumes an interrupted run: the orchestrator reads what is on disk and
     /// asks only for the answers that are missing, so nothing already paid for is asked again.
     func startVerdict(mode: VerdictRuntime.StartMode = .resume) {
-        guard let live, let paths, let councilConfig, summary.kind == .verdict else {
+        guard let live, let factory = verdictFactory else {
             startError = "The council folder is not loaded."
             return
         }
@@ -588,8 +593,7 @@ final class SessionViewModel {
             let run = try VerdictRun(directory: summary.directory)
             // A run the CLI created has no hidden session directory yet, and one the app created may predate a
             // change to council.toml; writing it here keeps both cases working.
-            let sessionDir = try RunFactory(paths: paths, config: councilConfig)
-                .prepareSessions(in: summary.directory, cwd: runCwd(for: run))
+            let sessionDir = try factory.prepareSessions(in: summary.directory, cwd: runCwd(for: run))
             let sessionConfig = try ChatConfig.load(from: sessionDir)
             let rt = try live.startVerdict(summary: summary, run: run, sessionDirectory: sessionDir,
                                            sessionConfig: sessionConfig, mode: mode)
@@ -669,21 +673,13 @@ final class SessionViewModel {
         switch result {
         case .success(let v):
             verdict = v
-            var agents = v.config.order.enumerated().map { i, name in
-                let m = v.config.members[name]
+            baseAgents = v.config.terminalOrder.enumerated().map { i, name in
+                let moderator = name == v.config.moderator.name &&
+                    (v.config.verdictSource != nil || !v.config.order.contains(name))
+                let m = moderator ? v.config.moderator : v.config.members[name]
                 return AgentInfo(name: name, label: m?.label ?? name, effort: nil, backend: m?.backend ?? "?", colorIndex: i,
                                  avatar: AvatarCatalog.imageName(member: name, backend: m?.backend, model: m?.model))
             }
-            // The moderator has a terminal of its own when it is not already at the table, and the user should
-            // be able to open it like any other.
-            if let mod = v.config.moderator.name, !v.config.order.contains(mod) {
-                agents.append(AgentInfo(name: mod, label: v.config.moderator.label ?? mod, effort: nil,
-                                        backend: v.config.moderator.backend ?? "?", colorIndex: agents.count,
-                                        avatar: AvatarCatalog.imageName(member: mod,
-                                                                        backend: v.config.moderator.backend,
-                                                                        model: v.config.moderator.model)))
-            }
-            baseAgents = agents
         case .failure(let e):
             loadError = e.localizedDescription
         }
