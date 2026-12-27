@@ -52,19 +52,116 @@ public struct Mentions: Sendable {
         return [target]
     }
 
-    // Handle Markdown before looking for quotations. A quote inside code cannot
-    // open or close one in prose. Keep UTF-16 offsets and line breaks so token
-    // ranges still select the original draft, even after emoji or multiline code.
-    private static let markup = try! NSRegularExpression(
-        pattern: #"^[ \t]*(?:>[^\r\n]*|(`{3,}|~{3,})([^`\r\n]*)$)|(`+)"#,
-        options: [.anchorsMatchLines])
+    // Inline code can wrap within a paragraph but can't cross a block boundary.
+    // An ordered list can interrupt a paragraph only if it starts at 1.
+    // Track content columns so "2." can still start a sibling item.
+    private static let item = try! NSRegularExpression(pattern: #"([-+*]|[0-9]{1,9}[.)])(?:[ \t]++|$)"#)
+    private static let underline = try! NSRegularExpression(pattern: #"(?:=++|-++)[ \t]*$"#)
+    private static let separate = try! NSRegularExpression(pattern: [
+        #"#{1,6}(?=[ \t]|$)"#, // headings and thematic breaks
+        #"\*(?:[ \t]*+\*){2}[* \t]*$"#, #"_(?:[ \t]*+_){2}[_ \t]*$"#, #"-(?:[ \t]*+-){2}[- \t]*$"#
+    ].joined(separator: "|"))
+    private static let fenceMarker = try! NSRegularExpression(pattern: #"`{3,}+(?=[^`]*$)|~{3,}+"#)
+    private static let ticks = try! NSRegularExpression(pattern: #"`+"#)
+
+    private struct MarkdownBlocks {
+        enum Line { case continuation, item, separate, hidden }
+        private var indents: [Int] = []
+        private var indent: Int { indents.last ?? 0 }
+        private var paragraph = false
+        private var fence: String?
+
+        private mutating func leaveItems(before column: Int) {
+            while column < indent { indents.removeLast() }
+        }
+
+        mutating func classify(_ line: String) -> Line {
+            let source = line as NSString
+            var pos = 0, column = 0
+            func skipSpaces() {
+                while pos < source.length {
+                    switch source.character(at: pos) {
+                    case 0x20: column += 1
+                    case 0x09: column += 4 - column % 4
+                    default: return
+                    }
+                    pos += 1
+                }
+            }
+            func match(_ pattern: NSRegularExpression) -> NSTextCheckingResult? {
+                let rest = NSRange(location: pos, length: source.length - pos)
+                return pattern.firstMatch(in: line, options: .anchored, range: rest)
+            }
+
+            skipSpaces()
+            if let delimiter = fence {
+                if pos == source.length || column >= indent {
+                    let body = source.substring(from: pos)
+                    if body.hasPrefix(delimiter),
+                       body.drop(while: { $0 == delimiter.first }).allSatisfy(\.isWhitespace) {
+                        fence = nil
+                    }
+                    return .hidden
+                }
+                fence = nil // left the containing list item
+            }
+            if pos == source.length {
+                paragraph = false
+                return .separate
+            }
+
+            // An unindented soft wrap can still belong to the current item.
+            if !paragraph { leaveItems(before: column) }
+            var container = indents.prefix(while: { $0 <= column }).last ?? 0
+            var previous: String?
+            while column < container + 4, let list = match(item) {
+                let marker = source.substring(with: list.range(at: 1))
+                // A line such as "* * *" is a break. Test a repeated marker
+                // just once, so a long "* * * ... text" stays linear.
+                if marker != previous && match(separate) != nil { break }
+                if paragraph && column >= indent {
+                    if NSMaxRange(list.range) == source.length { break }
+                    if marker.count > 1 && Int(marker.dropLast()) != 1 { break }
+                }
+                leaveItems(before: column)
+                paragraph = false
+                previous = marker
+                pos += list.range(at: 1).length
+                column += list.range(at: 1).length
+                let end = column
+                skipSpaces()
+                container = (1...4).contains(column - end) ? column : end + 1
+                indents.append(container)
+            }
+
+            if pos < source.length && source.character(at: pos) == 0x3E {
+                paragraph = false
+                return .hidden // quoted line
+            }
+            if let marker = match(fenceMarker) {
+                leaveItems(before: column)
+                fence = source.substring(with: marker.range)
+                paragraph = false
+                return .hidden
+            }
+            let setext = paragraph && column >= indent && match(underline) != nil
+            if pos == source.length || (column < container + 4 && (setext || match(separate) != nil)) {
+                paragraph = false
+                return .separate
+            }
+            paragraph = true
+            return previous == nil ? .continuation : .item
+        }
+    }
 
     private static func prose(in text: String) -> String {
-        let markers = markup.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        guard !markers.isEmpty else { return text }
+        guard text.utf8.contains(where: { byte in
+            byte == UInt8(ascii: "`") || byte == UInt8(ascii: ">") || byte == UInt8(ascii: "~")
+        }) else { return text }
         var units = Array(text.utf16)
         func hide(_ range: Range<Int>) {
-            // Like a backtick, # is neither whitespace nor a word character.
+            // Keep UTF-16 offsets and line breaks so tokens still select the
+            // original draft, including after emoji or multiline code.
             for i in range where units[i] != 0x0A && units[i] != 0x0D { units[i] = 0x23 }
         }
 
@@ -77,44 +174,44 @@ public struct Mentions: Sendable {
             var left: [Int: Int] = [:]
             for run in runs { left[run.length, default: 0] += 1 }
             var opening: NSRange?
-            for run in runs {
+            for var run in runs {
                 left[run.length, default: 0] -= 1
                 if let start = opening {
                     if run.length == start.length {
                         hide(start.location..<NSMaxRange(run))
                         opening = nil
                     }
-                } else if left[run.length, default: 0] > 0 {
-                    opening = run
+                    continue
                 }
+                // Backslashes escape the first tick in prose only. Inside
+                // code they are literal and cannot escape the closing run.
+                var i = run.location
+                while i > 0 && units[i - 1] == 0x5C { i -= 1 }
+                if (run.location - i) % 2 == 1 {
+                    run.location += 1
+                    run.length -= 1
+                }
+                if left[run.length, default: 0] > 0 { opening = run }
             }
             runs.removeAll(keepingCapacity: true)
         }
 
-        var fence: (start: Int, delimiter: Substring)?
-        for marker in markers {
-            if let range = Range(marker.range(at: 1), in: text) {
-                let delimiter = text[range]
-                if let open = fence {
-                    if delimiter.hasPrefix(open.delimiter), let tail = Range(marker.range(at: 2), in: text),
-                       text[tail].allSatisfy(\.isWhitespace) {
-                        hide(open.start..<NSMaxRange(marker.range))
-                        fence = nil
-                    }
-                } else {
-                    finishInline()
-                    fence = (marker.range.location, delimiter)
-                }
-            } else if fence == nil {
-                if marker.range(at: 3).location != NSNotFound {
-                    runs.append(marker.range)
-                } else {
-                    finishInline()
-                    hide(marker.range.location..<NSMaxRange(marker.range)) // quoted line
-                }
+        var blocks = MarkdownBlocks()
+        let source = text as NSString
+        source.enumerateSubstrings(in: NSRange(location: 0, length: units.count), options: .byLines) { line, range, _, _ in
+            guard let line else { return }
+            let kind = blocks.classify(line)
+            if kind != .continuation { finishInline() }
+            if kind == .hidden {
+                hide(range.location..<NSMaxRange(range))
+                return
             }
+            guard line.utf8.contains(UInt8(ascii: "`")) else { return }
+            for run in ticks.matches(in: line, range: NSRange(location: 0, length: range.length)) {
+                runs.append(NSRange(location: range.location + run.range.location, length: run.range.length))
+            }
+            if kind == .separate { finishInline() }
         }
-        if let fence { hide(fence.start..<units.count) }
         finishInline()
         return String(decoding: units, as: UTF16.self)
     }

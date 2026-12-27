@@ -42,6 +42,13 @@ class PeerTagTests(unittest.TestCase):
         text = 'Use `🌕 " @all` here. @CoDeX, check `"` there?'
         self.assertEqual(self.post(text, sender="user", pinned=False), (text, ["codex"]))
 
+    def test_a_literal_backtick_does_not_swallow_a_peer_address_in_another_block(self):
+        self.turn(autoTagPeers=True)
+        text = "How do I type a backtick (`)?\n\nCodex, can you check `foo @all`?"
+        self.assertEqual(self.post(text), (text.replace("Codex,", "@codex,"), ["codex"]))
+        text = "- Use `foo\n- @codex and `bar`"
+        self.assertEqual(self.post(text), (text, ["codex"]))
+
     def test_a_quoted_all_hands_never_expands_a_targeted_member_post(self):
         self.turn(autoTagPeers=True)
         text = 'For @dsh only.\n> @all please review\nThey said "ask @codex".'

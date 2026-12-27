@@ -43,8 +43,8 @@ Open Council is a macOS app. The [terminal client](CLI.md) runs its own roster i
 - Choose a **lean Claude launch** per chat. View token counts and any costs reported by each member.
 - Connection greetings collapse into one line and members can quietly sit out a turn.
 - **Redo verdict** asks one moderator to review saved answers and keeps both verdicts.
-- Fixed blank chats on reopen, a freeze when scrolling through summaries and missed
-  `@mentions` around backticks and long quotations.
+- Fixed blank chats on reopen, a freeze when scrolling through summaries and misrouted
+  `@mentions` around code samples, lists and long quotations.
 
 ## What you need
 

@@ -31,6 +31,11 @@ final class MentionRoutingTests: XCTestCase {
         }
     }
 
+    func testRepeatedBulletsDoNotHideTheNextAddress() {
+        let line = String(repeating: "- ", count: 12_000) + "Use `foo"
+        XCTAssertEqual(Mentions.extract(from: line + "\n- @codex and `bar`", members: roster), ["codex"])
+    }
+
     func testCodeDoesNotMoveTokensOrBroadenUserDelivery() throws {
         let dir = try Fixtures.tempDir("code-routing")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -42,6 +47,20 @@ final class MentionRoutingTests: XCTestCase {
         var router = ChatRouter(members: roster, budget: 2)
         router.append([message])
         XCTAssertEqual(roster.filter { router.hasPendingDelivery(for: $0) }, ["codex"])
+    }
+
+    func testUnmatchedBacktickCannotBroadenAQuestionOrDropAPeerReply() throws {
+        let dir = try Fixtures.tempDir("paragraph-routing")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bus = Bus(directory: dir)
+        let text = "📚 How do I type a backtick (`)?\n\n@codex, can you check `foo @all`?"
+        for sender in ["user", "claude"] {
+            let post = try bus.append(sender: sender, text: text, members: roster)
+            XCTAssertEqual(post.to, ["codex"])
+            var router = ChatRouter(members: roster, budget: 2)
+            router.append([post])
+            XCTAssertEqual(roster.filter { router.hasPendingDelivery(for: $0) }, ["codex"])
+        }
     }
 
     func testAliasKeepsTheOriginalPostAndDeduplicatesAddresses() throws {

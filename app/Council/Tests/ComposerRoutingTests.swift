@@ -45,6 +45,10 @@ final class ComposerRoutingTests: XCTestCase {
         let drafts = [
             "Use `\"` here. @codex, check `\"` there?",
             "How do I type a backtick (`)? @codex, please check.",
+            "How do I type a backtick (`)?\n\n@codex, can you check `foo`?",
+            "- Use `foo\n- @codex and `bar`",
+            "Use `foo\n1. @codex bar`",
+            "Use `foo\n2. @all bar` @codex, check this.",
             "“" + String(repeating: "x", count: 50_000) + " @all” @codex, check this.",
         ]
         for text in drafts {

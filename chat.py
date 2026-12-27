@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import collections
 import contextlib
 import datetime as dt
@@ -48,7 +49,13 @@ WRAP_RE = re.compile(r"\bwrap(?:ping)?\s+(?:it|this|things)?\s*up\b|^/wrap\b", r
 MENTION_RE = re.compile(r"(?<!\S)@([a-z][a-z0-9_-]*)", re.I)
 
 # Keep the Markdown and quotation rules in sync with CouncilCore's Mentions.swift.
-_MARKUP = re.compile(r"^[ \t]*(?:>[^\r\n]*|(`{3,}|~{3,})([^`\r\n]*)(?=\r?$))|(`+)", re.MULTILINE)
+_LIST = re.compile(r"([-+*]|[0-9]{1,9}[.)])([ \t]++|$)")
+# The first three marks of a thematic break must agree. Setext underlines can be shorter.
+_UNDERLINE = re.compile(r"(?:=++|-++)[ \t]*$")
+_BREAK = re.compile(r"#{1,6}(?=[ \t]|$)|"
+                    r"\*(?:[ \t]*+\*){2}[* \t]*$|_(?:[ \t]*+_){2}[_ \t]*$|-(?:[ \t]*+-){2}[- \t]*$")
+_FENCE = re.compile(r"`{3,}+(?=[^`]*$)|~{3,}+")
+_TICKS = re.compile(r"`+")
 _MENTION_SCAN = re.compile(
     r"(?<!\S)@([a-zA-Z0-9_-]+)(?![a-zA-Z0-9_/-])"
     r'''|(?P<after_word>(?<=\w))?(?P<quote>["'“”‘’])(?P<before_word>(?=\w))?'''
@@ -59,46 +66,117 @@ WHITE = "\033[97m"
 
 
 # --------------------------------------------------------------------- bus ---
+class _MarkdownBlocks:
+    """Track list content columns so 2. can start a sibling but can't interrupt ordinary prose."""
+
+    def __init__(self):
+        self.indents = [0]
+        self.paragraph = False
+        self.fence = None
+
+    def leave_items(self, column: int):
+        while column < self.indents[-1]:
+            self.indents.pop()
+
+    def classify(self, line: str) -> str:
+        body = line.lstrip(" \t")
+        pos = len(line) - len(body)
+        column = len(line[:pos].expandtabs(4))
+        if self.fence:
+            if not body or column >= self.indents[-1]:
+                if body.startswith(self.fence) and not body.lstrip(self.fence[0]).strip():
+                    self.fence = None
+                return "hidden"
+            self.fence = None  # left the containing list item
+        if not body:
+            self.paragraph = False
+            return "separate"
+
+        # A soft wrap can still belong to the current item even if it isn't indented.
+        if not self.paragraph:
+            self.leave_items(column)
+        container = self.indents[bisect.bisect_right(self.indents, column) - 1]
+        previous = None
+        while column < container + 4 and (item := _LIST.match(line, pos)):
+            marker, padding = item.groups()
+            # Test a repeated marker just once. Retesting the rest of a long
+            # "* * * ... text" line at every asterisk would be quadratic.
+            if marker != previous and _BREAK.match(line, pos):
+                break
+            if self.paragraph and column >= self.indents[-1]:
+                if item.end() == len(line) or (marker[0].isdigit() and int(marker[:-1]) != 1):
+                    break
+            self.leave_items(column)
+            self.paragraph = False
+            previous = marker
+            pos = item.end()
+            column += len(marker)
+            end = column
+            for ch in padding:
+                column += 4 - column % 4 if ch == "\t" else 1
+            container = column if 1 <= column - end <= 4 else end + 1
+            self.indents.append(container)
+
+        if line.startswith(">", pos):
+            self.paragraph = False
+            return "hidden"
+        if fence := _FENCE.match(line, pos):
+            self.leave_items(column)
+            self.fence = fence[0]
+            self.paragraph = False
+            return "hidden"
+        setext = self.paragraph and column >= self.indents[-1] and _UNDERLINE.match(line, pos)
+        if pos == len(line) or (column < container + 4 and (setext or _BREAK.match(line, pos))):
+            self.paragraph = False
+            return "separate"
+        self.paragraph = True
+        return "item" if previous else "continuation"
+
+
 def _prose(text: str) -> str:
     """Hide code before pairing quotes. Preserve line breaks, boundaries and character offsets."""
+    if "`" not in text and ">" not in text and "~~~" not in text:
+        return text
     hidden = []
     runs = []
 
     def finish_inline():
         if not runs:
             return
-        # Only open spans that have a matching run in this block.
-        left = collections.Counter(len(run[0]) for run in runs)
+        # Count raw closers. A backslash escapes the first tick in prose only.
+        left = collections.Counter(end - start for start, end in runs)
         opening = None
-        for run in runs:
-            size = len(run[0])
+        for start, end in runs:
+            size = end - start
             left[size] -= 1
             if opening is not None:
-                if len(opening[0]) == size:
-                    hidden.append((opening.start(), run.end()))
+                if opening[1] == size:
+                    hidden.append((opening[0], end))
                     opening = None
-            elif left[size]:
-                opening = run
+                continue
+            i = start
+            while i and text[i - 1] == "\\":
+                i -= 1
+            start += (start - i) % 2
+            if left[end - start]:
+                opening = (start, end - start)
         runs.clear()
 
-    fence = None
-    for match in _MARKUP.finditer(text):
-        marker, tail, delimiter = match.groups()
-        if marker:
-            if fence is None:
+    blocks = _MarkdownBlocks()
+    offset = 0
+    for raw in text.splitlines(keepends=True):
+        base = offset
+        offset += len(raw)
+        line = raw.rstrip("\r\n")
+        kind = blocks.classify(line)
+        if kind != "continuation":
+            finish_inline()
+        if kind == "hidden":
+            hidden.append((base, base + len(line)))
+        elif "`" in line:
+            runs.extend((base + m.start(), base + m.end()) for m in _TICKS.finditer(line))
+            if kind == "separate":
                 finish_inline()
-                fence = (match.start(), marker)
-            elif marker.startswith(fence[1]) and not tail.strip():
-                hidden.append((fence[0], match.end()))
-                fence = None
-        elif fence is None:
-            if delimiter:
-                runs.append(match)
-            else:
-                finish_inline()
-                hidden.append(match.span())  # quoted line
-    if fence is not None:
-        hidden.append((fence[0], len(text)))
     finish_inline()
     if not hidden:
         return text

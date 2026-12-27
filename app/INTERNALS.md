@@ -98,7 +98,10 @@ from the budget and is skipped while wrapping up.
 The composer and send preflight share `ComposerRouting`. An unknown handle needs an explicit
 choice before sending. `@dsh` expands to `@deepseek` if there is no member named `dsh`.
 The terminal chat and `council post` use `ChatBus` for the same Markdown and quotation rules.
-Both scanners hide code first. Inline backticks need a matching run of the same length.
+Both scanners hide code first. Inline backticks must match in length within one Markdown block.
+A span can cross a soft line break. A new paragraph, heading or list item ends the search for a
+match. A numbered list can interrupt a paragraph only if it starts at 1, though later items can
+start at other numbers. Backslashes can escape an opening backtick in prose and are literal inside code.
 A quotation hides addresses only when it closes on the same line.
 Both parsers run the examples in `CouncilCore/Tests/CouncilCoreTests/Fixtures/mentions.json`.
 All members still share the log.
