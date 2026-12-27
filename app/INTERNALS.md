@@ -102,6 +102,11 @@ Both scanners hide code first. Inline backticks must match in length within one 
 A span can cross a soft line break. A new paragraph, heading or list item ends the search for a
 match. A numbered list can interrupt a paragraph only if it starts at 1, though later items can
 start at other numbers. Backslashes can escape an opening backtick in prose and are literal inside code.
+Fence indentation is measured from the containing list item's content column. Up to three spaces
+can precede a fence. Four spaces can start an indented code block only outside a paragraph.
+For empty list items both clients follow Apple's renderer. A whitespace-only line still belongs
+to the item if it reaches the content column. A shorter blank line ends the empty item.
+The preview, Send and the terminal's automatic peer tags all preserve indentation when checking addresses.
 A quotation hides addresses only when it closes on the same line.
 Both parsers run the examples in `CouncilCore/Tests/CouncilCoreTests/Fixtures/mentions.json`.
 All members still share the log.

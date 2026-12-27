@@ -49,6 +49,19 @@ class PeerTagTests(unittest.TestCase):
         text = "- Use `foo\n- @codex and `bar`"
         self.assertEqual(self.post(text), (text, ["codex"]))
 
+    def test_only_prose_after_a_fenced_list_item_is_auto_addressed(self):
+        self.turn(autoTagPeers=True)
+        text = "- ~~~text\n      ~~~\n  DeepSeek, this is code with @all.\n  ~~~\nCodex, check it."
+        self.assertEqual(self.post(text), (text.replace("Codex,", "@codex,"), ["codex"]))
+        wrapped = "Use `your example\nCodex, a literal name` here. @dsh, thoughts?"
+        self.assertEqual(self.post(wrapped), (wrapped, ["deepseek"]))
+
+    def test_list_fence_closes_only_within_three_columns_of_the_item(self):
+        for spaces, to in [(5, ["codex", "claude", "deepseek"]), (6, ["codex"])]:
+            text = "@codex, check this sample\n- ~~~text\n" + " " * spaces + "~~~\n  @all\n  ~~~"
+            with self.subTest(spaces=spaces):
+                self.assertEqual(self.post(text, sender="user", pinned=False), (text, to))
+
     def test_a_quoted_all_hands_never_expands_a_targeted_member_post(self):
         self.turn(autoTagPeers=True)
         text = 'For @dsh only.\n> @all please review\nThey said "ask @codex".'

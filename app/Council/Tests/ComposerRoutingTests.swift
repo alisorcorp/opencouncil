@@ -61,6 +61,25 @@ final class ComposerRoutingTests: XCTestCase {
     }
 
     @MainActor
+    func testIndentationHasTheSameMeaningInThePreviewAndThePost() throws {
+        let vm = try chat()
+        defer { vm.close() }
+        let drafts = [
+            "    @all\n@codex please check.",
+            "@codex please check.\n\n    @all",
+            "@codex, check this sample\n- ~~~text\n      ~~~\n  @all\n  ~~~",
+            "Check this sample\n    ~~~text\n@codex, thoughts?",
+        ]
+        for text in drafts {
+            XCTAssertEqual(vm.routing(for: text).recipients, ["codex"])
+            XCTAssertTrue(vm.send(text))
+        }
+        let posts = try Bus(directory: vm.summary.directory).readAll()
+        XCTAssertEqual(posts.map(\.text), drafts)
+        XCTAssertEqual(posts.map(\.to), Array(repeating: ["codex"], count: drafts.count))
+    }
+
+    @MainActor
     func testAnIntentionalHandleRequiresConfirmationOfTheCurrentAudience() throws {
         let vm = try chat()
         defer { vm.close() }

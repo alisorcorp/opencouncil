@@ -6,8 +6,7 @@ struct CouncilApp: App {
     @State private var environment = AppEnvironment()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.openWindow) private var openWindow
-    /// Shared with the sidebar's toggle; nil colour scheme means the system's.
-    @AppStorage("appearance") private var appearance: Appearance = .system
+    @AppStorage(Appearance.storageKey) private var appearance = Appearance.defaultValue
 
     init() {
         // Developer entry points; each takes over the process and exits when done.
@@ -44,6 +43,7 @@ struct CouncilApp: App {
         Window("Environment", id: "environment") {
             EnvironmentWindow()
                 .environment(environment)
+                .preferredColorScheme(appearance.colorScheme)
         }
         .defaultSize(width: 620, height: 420)
     }

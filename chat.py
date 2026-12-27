@@ -72,6 +72,7 @@ class _MarkdownBlocks:
     def __init__(self):
         self.indents = [0]
         self.paragraph = False
+        self.empty_item = False
         self.fence = None
 
     def leave_items(self, column: int):
@@ -84,13 +85,20 @@ class _MarkdownBlocks:
         column = len(line[:pos].expandtabs(4))
         if self.fence:
             if not body or column >= self.indents[-1]:
-                if body.startswith(self.fence) and not body.lstrip(self.fence[0]).strip():
+                # Measure the three permitted columns from the list's content column.
+                if (column < self.indents[-1] + 4 and body.startswith(self.fence)
+                        and not body.lstrip(self.fence[0]).strip(" \t")):
                     self.fence = None
                 return "hidden"
             self.fence = None  # left the containing list item
         if not body:
+            # Match Apple's handling of whitespace-only lines inside an empty item.
+            if self.empty_item and column < self.indents[-1]:
+                self.indents.pop()
+                self.empty_item = False
             self.paragraph = False
             return "separate"
+        self.empty_item = False
 
         # A soft wrap can still belong to the current item even if it isn't indented.
         if not self.paragraph:
@@ -114,10 +122,17 @@ class _MarkdownBlocks:
             end = column
             for ch in padding:
                 column += 4 - column % 4 if ch == "\t" else 1
-            container = column if 1 <= column - end <= 4 else end + 1
+            container = column if pos < len(line) and 1 <= column - end <= 4 else end + 1
             self.indents.append(container)
 
+        if pos == len(line):
+            self.empty_item = True
+            return "separate"
+        # Four spaces can start indented code, but can't interrupt prose.
+        if column >= container + 4:
+            return "continuation" if self.paragraph else "hidden"
         if line.startswith(">", pos):
+            self.leave_items(column)
             self.paragraph = False
             return "hidden"
         if fence := _FENCE.match(line, pos):
@@ -126,7 +141,8 @@ class _MarkdownBlocks:
             self.paragraph = False
             return "hidden"
         setext = self.paragraph and column >= self.indents[-1] and _UNDERLINE.match(line, pos)
-        if pos == len(line) or (column < container + 4 and (setext or _BREAK.match(line, pos))):
+        if setext or _BREAK.match(line, pos):
+            self.leave_items(column)
             self.paragraph = False
             return "separate"
         self.paragraph = True
@@ -135,7 +151,7 @@ class _MarkdownBlocks:
 
 def _prose(text: str) -> str:
     """Hide code before pairing quotes. Preserve line breaks, boundaries and character offsets."""
-    if "`" not in text and ">" not in text and "~~~" not in text:
+    if not any(marker in text for marker in ("`", ">", "~~~", "    ", "\t")):
         return text
     hidden = []
     runs = []
@@ -839,11 +855,11 @@ def cmd_chat_ui(args) -> int:
                 text = await session.prompt_async(ANSI(f"{WHITE}{C.BOLD}you ›{C.RESET} "))
             except (EOFError, KeyboardInterrupt):
                 break
-            text = text.strip()
-            if not text:
+            command = text.strip()
+            if not command:
                 continue
-            if text.startswith("/"):
-                cmd, _, rest = text[1:].partition(" ")
+            if command.startswith("/"):
+                cmd, _, rest = command[1:].partition(" ")
                 cmd = cmd.lower()
                 if cmd in ("quit", "exit", "q"):
                     break
@@ -1359,18 +1375,19 @@ def _tag_peer_addresses(text: str, sender: str, bus: Bus) -> str:
     address = re.compile(r"^( {0,3}(?:[-+*][ \t]+)?)(\*\*|__|)([a-z][a-z0-9_-]*?(?: harness)?)\2"
                          r"([,:][ \t]+|[ \t]*[—–][ \t]*|[ \t]+-[ \t]+)(\S+)", re.I)
     lines = text.splitlines(keepends=True)
-    fence = None
+    visible = None
+    offset = 0
     for i, line in enumerate(lines):
-        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})", line)
-        if fence:
-            if marker and marker[1].startswith(fence) and not line[marker.end():].strip():
-                fence = None
-            continue
-        if marker:
-            fence = marker[1]
-            continue
+        start = offset
+        offset += len(line)
         match = address.match(line)
         if not match or not (peer := peers.get(match[3].lower())):
+            continue
+        # Only scan posts with a candidate address. Check the original name's
+        # offset against the same code and blockquote mask used for routing.
+        if visible is None:
+            visible = _prose(text)
+        if not visible.startswith(match[3], start + match.start(3)):
             continue
         # "Claude, Codex and DeepSeek ..." is a list, not a request to Claude.
         next_word = match[5].strip("@*_:,").lower()

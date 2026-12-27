@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// What the window follows, remembered across launches. Three states rather than two: a Mac app that quietly
-/// stops following the system setting is the odd one out, and a plain light/dark toggle has no way back to it.
-/// The sidebar's button cycles system → light → dark → system, and says which it is on.
+/// Start in dark mode. The sidebar cycles through system, light and dark and remembers the choice.
 enum Appearance: String, CaseIterable {
     case system, light, dark
+
+    static let storageKey = "appearance"
+    static let defaultValue = Appearance.dark
 
     var next: Appearance {
         switch self {

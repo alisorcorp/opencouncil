@@ -414,9 +414,9 @@ final class SessionViewModel {
     /// then receive the message. If they cannot start (no free slot, missing folder) the message is still
     /// written to the log, so nothing the user typed is lost and the CLI can pick the chat up.
     @discardableResult
-    func send(_ text: String, quoting quote: String? = nil, confirmedRecipients: [String]? = nil) -> Bool {
-        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty, summary.kind == .chat else { return false }
+    func send(_ message: String, quoting quote: String? = nil, confirmedRecipients: [String]? = nil) -> Bool {
+        // The first line can start an indented code block. Keep the same draft the preview parsed.
+        guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, summary.kind == .chat else { return false }
         let post = quote.map { passage in
             passage.components(separatedBy: .newlines).map { "> " + $0 }.joined(separator: "\n") + "\n\n" + message
         } ?? message

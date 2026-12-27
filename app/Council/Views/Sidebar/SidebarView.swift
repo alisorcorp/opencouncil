@@ -44,7 +44,7 @@ struct NewSessionSheets: ViewModifier {
 struct SidebarView: View {
     @Environment(SessionsModel.self) private var sessions
     @Environment(\.newCouncilSession) private var sheet
-    @AppStorage("appearance") private var appearance: Appearance = .system
+    @AppStorage(Appearance.storageKey) private var appearance = Appearance.defaultValue
     @State private var searching = false
     @State private var detailsHeight: CGFloat = 0
     @Binding var searchRequested: Bool

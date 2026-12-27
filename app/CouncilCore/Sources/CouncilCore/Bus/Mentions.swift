@@ -69,6 +69,7 @@ public struct Mentions: Sendable {
         private var indents: [Int] = []
         private var indent: Int { indents.last ?? 0 }
         private var paragraph = false
+        private var emptyItem = false
         private var fence: String?
 
         private mutating func leaveItems(before column: Int) {
@@ -97,8 +98,10 @@ public struct Mentions: Sendable {
             if let delimiter = fence {
                 if pos == source.length || column >= indent {
                     let body = source.substring(from: pos)
-                    if body.hasPrefix(delimiter),
-                       body.drop(while: { $0 == delimiter.first }).allSatisfy(\.isWhitespace) {
+                    // The list marker and its padding don't count toward the three
+                    // columns allowed before a fence. A deeper run is literal code.
+                    if column < indent + 4, body.hasPrefix(delimiter),
+                       body.drop(while: { $0 == delimiter.first }).allSatisfy({ $0 == " " || $0 == "\t" }) {
                         fence = nil
                     }
                     return .hidden
@@ -106,9 +109,16 @@ public struct Mentions: Sendable {
                 fence = nil // left the containing list item
             }
             if pos == source.length {
+                // Apple's renderer keeps a whitespace-only line inside an empty
+                // item if its indentation reaches that item's content column.
+                if emptyItem && column < indent {
+                    indents.removeLast()
+                    emptyItem = false
+                }
                 paragraph = false
                 return .separate
             }
+            emptyItem = false
 
             // An unindented soft wrap can still belong to the current item.
             if !paragraph { leaveItems(before: column) }
@@ -130,11 +140,20 @@ public struct Mentions: Sendable {
                 column += list.range(at: 1).length
                 let end = column
                 skipSpaces()
-                container = (1...4).contains(column - end) ? column : end + 1
+                container = pos < source.length && (1...4).contains(column - end) ? column : end + 1
                 indents.append(container)
             }
 
-            if pos < source.length && source.character(at: pos) == 0x3E {
+            if pos == source.length {
+                emptyItem = true
+                return .separate
+            }
+            // Four spaces can start indented code, but can't interrupt prose.
+            if column >= container + 4 {
+                return paragraph ? .continuation : .hidden
+            }
+            if source.character(at: pos) == 0x3E {
+                leaveItems(before: column)
                 paragraph = false
                 return .hidden // quoted line
             }
@@ -145,7 +164,8 @@ public struct Mentions: Sendable {
                 return .hidden
             }
             let setext = paragraph && column >= indent && match(underline) != nil
-            if pos == source.length || (column < container + 4 && (setext || match(separate) != nil)) {
+            if setext || match(separate) != nil {
+                leaveItems(before: column)
                 paragraph = false
                 return .separate
             }
@@ -155,8 +175,11 @@ public struct Mentions: Sendable {
     }
 
     private static func prose(in text: String) -> String {
+        var spaces = 0
         guard text.utf8.contains(where: { byte in
-            byte == UInt8(ascii: "`") || byte == UInt8(ascii: ">") || byte == UInt8(ascii: "~")
+            spaces = byte == UInt8(ascii: " ") ? spaces + 1 : 0
+            return spaces == 4 || byte == UInt8(ascii: "\t") || byte == UInt8(ascii: "`")
+                || byte == UInt8(ascii: ">") || byte == UInt8(ascii: "~")
         }) else { return text }
         var units = Array(text.utf16)
         func hide(_ range: Range<Int>) {

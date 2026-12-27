@@ -137,7 +137,9 @@ public struct Bus: Sendable, Equatable {
     @discardableResult
     public func append(sender: String, text: String, kind: String = Message.kindMessage, members: [String],
                        now: Date = Date(), routingText: String? = nil) throws -> Message {
-        let trimmed = text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        // Keep first-line indentation. Search backwards so a long stretch of
+        // spaces inside a pasted sample is never scanned for trailing whitespace.
+        let trimmed = text.lastIndex(where: { !$0.isWhitespace }).map { String(text[...$0]) } ?? ""
         let msg = Message(id: MessageTime.nowNanoseconds(), ts: MessageTime.format(now), sender: sender, kind: kind,
                           text: trimmed, to: Mentions.extract(from: routingText ?? trimmed, members: members))
         try appendRaw(msg)

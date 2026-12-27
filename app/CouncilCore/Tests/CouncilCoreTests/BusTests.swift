@@ -34,6 +34,17 @@ final class BusTests: XCTestCase {
         XCTAssertEqual(Mentions.extract(from: "ping @codex about jane@claude.ai", members: members), ["codex"])
     }
 
+    func testAppendKeepsLongIndentationAndTrimsOnlyTheEnd() throws {
+        let dir = try Fixtures.tempDir("indented-paste")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bus = Bus(directory: dir)
+        let text = String(repeating: " ", count: 50_000) + "@all\n@codex, check this."
+        let message = try bus.append(sender: "user", text: text + "  \t\u{00A0}\r\n", members: ["claude", "codex"])
+        XCTAssertEqual(message.text, text)
+        XCTAssertEqual(message.to, ["codex"])
+        XCTAssertEqual(try bus.readAll(), [message])
+    }
+
     func testAppendRoundTripsAndInterleavesWithPythonShape() throws {
         let dir = try Fixtures.tempDir("bus")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -80,6 +91,11 @@ final class BusTests: XCTestCase {
         XCTAssertEqual(ChatConfig.splitEffortSuffix("Plain · Name").label, "Plain · Name")
     }
 
+    /// These subprocesses post as fixture members, even when a live member runs the tests.
+    private var cliEnvironment: [String: String] {
+        ShellEnvironment.resolve().memberBaseEnvironment().filter { !$0.key.hasPrefix("COUNCIL_") }
+    }
+
     /// Interop with the real CLI: `council post` writes, Swift reads; Swift writes, `council log` reads.
     func testInteropWithCouncilCLI() throws {
         guard let cli = Fixtures.councilCLI else { throw XCTSkip("council CLI not installed") }
@@ -96,13 +112,13 @@ final class BusTests: XCTestCase {
         let post = Process()
         post.executableURL = cli
         post.arguments = ["post", "--chat", dir.path, "--as", "b", "reply to @a from the cli"]
-        post.environment = ShellEnvironment.resolve().memberBaseEnvironment()
+        post.environment = cliEnvironment
         try post.run(); post.waitUntilExit()
         XCTAssertEqual(post.terminationStatus, 0)
 
         let all = try bus.readAll()
         XCTAssertEqual(all.map(\.sender), ["user", "b"])
-        XCTAssertEqual(all[1].to, ["a"])
+        XCTAssertEqual(all.map(\.to), [["b"], ["a"]])
 
         let log = Process()
         log.executableURL = cli
@@ -128,7 +144,7 @@ final class BusTests: XCTestCase {
          "members": {"a": {"label": "A"}}, "budget": 12, "effort": "medium"}
         """#.write(to: dir.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
         let bus = Bus(directory: dir)
-        let environment = ShellEnvironment.resolve().memberBaseEnvironment()
+        let environment = cliEnvironment
 
         func runInAShell(_ command: String) throws {
             let p = Process()

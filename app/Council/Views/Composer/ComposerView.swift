@@ -113,8 +113,8 @@ struct ComposerView: View {
     private func send(confirming preview: ComposerRouting? = nil) {
         guard !isComposing else { return }
         if let preview, preview.text != vm.draft { return }
-        let message = vm.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else { return }
+        let message = vm.draft
+        guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         switch ChatCommand.parse(message) {
         case .budget(let n): vm.setBudget(fromCommand: n)
         case nil:

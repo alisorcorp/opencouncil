@@ -127,6 +127,9 @@ backend, including Kimi and pi sessions. The terminal client keeps its own roste
 
 ## Your first chat
 
+Council starts in dark mode. The button at the bottom of the sidebar cycles through System,
+Light and Dark. Council remembers your choice.
+
 Open the app and press ⌘N. You'll be asked for three things: a name, the folder the members work in, and which
 members are at the table. The roster comes from `council.toml`, which is created with defaults the first time
 `council` runs.
