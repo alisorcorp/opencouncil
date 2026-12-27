@@ -180,7 +180,7 @@ final class ChatRouterTests: XCTestCase {
         }
         let reactions = flush(&r, after: 20)
         for m in roster {
-            let briefing = Briefing.briefing(name: m, members: roster, cwd: "/work", directReply: m == "deepseek")
+            let briefing = Briefing.briefing(name: m, members: roster, cwd: "/work", backend: m == "deepseek" ? .dsh : .claude)
             let others = roster.filter { $0 != m }.map { "@" + $0 }.joined(separator: ", ")
             for text in [briefing, try XCTUnwrap(recipientText(first, m)), try XCTUnwrap(recipientText(reactions, m))] {
                 XCTAssertTrue(text.contains("exact @handle (\(others))"))

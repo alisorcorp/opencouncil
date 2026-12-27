@@ -509,7 +509,8 @@ final class SessionViewModel {
             baseAgents = cfg.order.enumerated().map { i, name in
                 let m = cfg.members[name]
                 let split = ChatConfig.splitEffortSuffix(m?.label ?? name)
-                return AgentInfo(name: name, label: split.label, effort: split.effort ?? cfg.effort,
+                let effort = m?.terminalBackend == .agy ? "Extra High" : (split.effort ?? cfg.effort)
+                return AgentInfo(name: name, label: split.label, effort: effort,
                                  backend: m?.backend ?? "?", colorIndex: i,
                                  avatar: AvatarCatalog.imageName(member: name, backend: m?.backend, model: m?.model))
             }

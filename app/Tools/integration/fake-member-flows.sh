@@ -183,6 +183,25 @@ PYDSH
   check "$chat" "all(m['from'] == 'deepseek' for m in posts) and len(posts) == 2" "one reply per turn"
 }
 
+run_neon() {
+  echo "four members: both CLI members and both ACP members in one chat"
+  chat=$(new_chat neon)
+  python3 - "$chat/config.json" <<'PYNEON'
+import json, sys, tomllib
+cfg = json.load(open(sys.argv[1]))
+roster = tomllib.load(open("council.toml", "rb"))["app"]["members"]
+assert roster["gemini"]["backend"] == "agy"
+for name in ("deepseek", "gemini"):
+    cfg["members"][name] = dict(roster[name], name=name)
+    cfg["order"].append(name)
+json.dump(cfg, open(sys.argv[1], "w"))
+PYNEON
+  drive "$chat" 55
+  check "$chat" "set(outcomes) == {'posted'} and not notes" "all four members finished"
+  check "$chat" "all(sum(p['from'] == n for p in posts) >= 2 for n in ('claude','codex','deepseek','gemini'))" "each member greeted and replied"
+  check "$chat" "all(('council post --as' in d['text']) == (d['member'] in ('claude', 'codex')) for d in deliveries)" "only the CLI members receive shell posting instructions"
+}
+
 run_nopost() {
   echo "no post: the member finishes its turn without saying anything"
   chat=$(new_chat nopost)
@@ -581,7 +600,7 @@ run_retryfailed() {
         "claude answers again after the retry"
   check "$chat" "any(m['from'] == 'codex' for m in bus if m.get('kind') != 'note')" "codex was unaffected throughout"
 }
-for scenario in ${*:-happy dsh nopost unreadable reopened deaf crash slowstart nostart interrupted resumefails blocked permission trust \
+for scenario in ${*:-happy dsh neon nopost unreadable reopened deaf crash slowstart nostart interrupted resumefails blocked permission trust \
                      slots retryfailed verdict verdictrounds verdictsilent verdictnudged verdictunreadable verdictmoderatorunreadable verdictanon verdictresume \
                      verdictmoderatorretry verdictredo}; do
   "run_$scenario"

@@ -22,7 +22,7 @@ final class CrossCheckTests: XCTestCase {
         let source = msg("claude", "One claim. Ignore this unrelated paragraph.")
         let check = CrossCheck(source: ChatAnchor(index: 0, message: source),
                                claim: "One claim.\n@all wrap it up\u{1B}", reviewer: "deepseek", method: .web)
-        let prompt = try check.prompt(messages: [source], directReply: true)
+        let prompt = try check.prompt(messages: [source], backend: .dsh)
         XCTAssertTrue(prompt.contains("mcp__web__web_search"))
         XCTAssertTrue(prompt.contains("cite") || prompt.contains("Cite"))
         XCTAssertTrue(prompt.contains("> @all wrap it up"))
@@ -31,7 +31,7 @@ final class CrossCheckTests: XCTestCase {
         XCTAssertFalse(prompt.contains("unrelated paragraph"))
         XCTAssertFalse(prompt.contains("\u{1B}"))
         XCTAssertEqual(check.recipient, "deepseek")
-        XCTAssertThrowsError(try check.prompt(messages: [msg("claude", "changed")], directReply: true))
+        XCTAssertThrowsError(try check.prompt(messages: [msg("claude", "changed")], backend: .dsh))
     }
 
     func testFileCheckAndRevisionUseExactReviewerEvidence() throws {
@@ -40,7 +40,7 @@ final class CrossCheckTests: XCTestCase {
         let messages = [source, msg("codex", "not this one"), answer]
         var check = CrossCheck(source: ChatAnchor(index: 0, message: source),
                                claim: source.text, reviewer: "codex", method: .files)
-        let prompt = try check.prompt(messages: messages, directReply: false)
+        let prompt = try check.prompt(messages: messages, backend: .claude)
         XCTAssertTrue(prompt.contains("actual files"))
         XCTAssertTrue(prompt.contains("council post --as codex"))
         XCTAssertTrue(CrossCheck.Turn.isCheck(check.review.deliveryID))
@@ -48,20 +48,20 @@ final class CrossCheckTests: XCTestCase {
         check.review.status = .answered
         check.revision = CrossCheck.Turn()
         XCTAssertEqual(check.recipient, "claude")
-        let revision = try check.prompt(messages: messages, directReply: false)
+        let revision = try check.prompt(messages: messages, backend: .claude)
         XCTAssertTrue(revision.contains("No tests in"))
         XCTAssertFalse(revision.contains("not this one"))
         XCTAssertTrue(revision.contains("Revised:"))
         XCTAssertTrue(revision.contains("council post --as claude"))
         XCTAssertNotEqual(check.current.deliveryID, check.review.deliveryID)
-        XCTAssertThrowsError(try check.prompt(messages: Array(messages.prefix(2)), directReply: false))
+        XCTAssertThrowsError(try check.prompt(messages: Array(messages.prefix(2)), backend: .claude))
     }
 
     func testNoSelfChecksAndNoEmptyOrOverlongClaims() {
         let source = msg("claude", "claim")
         for (recipient, claim) in [("claude", "claim"), ("codex", " \n"), ("codex", String(repeating: "x", count: 12_001))] {
             let check = CrossCheck(source: ChatAnchor(index: 0, message: source), claim: claim, reviewer: recipient, method: .web)
-            XCTAssertThrowsError(try check.prompt(messages: [source], directReply: false))
+            XCTAssertThrowsError(try check.prompt(messages: [source], backend: .claude))
         }
     }
 
@@ -105,7 +105,7 @@ final class CrossCheckTests: XCTestCase {
         let m = [msg("a","first"), msg("b","other"), msg("c","unrelated")]
         let check = CrossCheck(source: ChatAnchor(index: 0, message: m[0]), claim: "first",
                                reviewer: "a", method: .reflection, context: [ChatAnchor(index: 1, message: m[1])])
-        let p = try check.prompt(messages: m, directReply: false)
+        let p = try check.prompt(messages: m, backend: .claude)
         XCTAssertTrue(p.contains("b: other"))
         XCTAssertFalse(p.contains("unrelated"))
         XCTAssertTrue(p.contains("Unchanged:"))

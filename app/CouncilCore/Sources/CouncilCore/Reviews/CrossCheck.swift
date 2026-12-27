@@ -166,7 +166,8 @@ public struct CrossCheck: Codable, Identifiable, Equatable, Sendable {
 
     /// This prompt travels over a dedicated supervisor delivery, never through
     /// mention parsing. A quote containing @all or a wrap-up request stays data.
-    public func prompt(messages: [Message], directReply: Bool) throws -> String {
+    public func prompt(messages: [Message], backend: CouncilConfig.Backend?) throws -> String {
+        let directReply = backend?.usesACP == true
         if method.isDiscussion { return try discussionPrompt(messages: messages, directReply: directReply) }
         guard let original = source.resolve(in: messages), !original.isFromUser, !original.isFromSystem else {
             throw Issue.missingSource
@@ -194,7 +195,7 @@ public struct CrossCheck: Codable, Identifiable, Equatable, Sendable {
         } else {
             switch method {
             case .web:
-                let tool = directReply ? "mcp__web__web_search" : "your web search tool"
+                let tool = backend?.webSearchTool ?? "your web search tool"
                 instruction = "Verify the claim online with \(tool). Cite the relevant primary sources as clickable Markdown links. Explain what each supports. If search fails or is unavailable, say so and mark the claim unverified."
             case .files:
                 instruction = "Verify the claim against the current project. Read the actual files. Cite the relevant paths and line numbers as Markdown links and explain what they show. Say clearly if you cannot inspect the files."

@@ -2,9 +2,9 @@
 
 ![Council in dark mode, cross-checking a seating plan for a fictional planetarium night](.github/assets/screenshot.png)
 
-Talk to Claude Code, Codex and DeepSeek Harness in one macOS window. Each member has its own session
-and tools. Claude Code and Codex use their CLI logins. DeepSeek Harness uses your OpenRouter account,
-which can incur usage charges.
+Talk to Claude Code, Codex, DeepSeek Harness and Gemini Neon in one macOS window. Each member has
+its own session and tools. Claude Code and Codex use their CLI logins. Gemini uses your Google AI Pro
+account through Antigravity CLI. DeepSeek Harness uses OpenRouter, which can incur usage charges.
 
 Send a question to everyone or use `@codex` to address one member.
 A reply budget limits how long members can talk to each other. Say "wrap it up" and they each post
@@ -56,6 +56,7 @@ tested against:
 | Claude Code | `claude` | 2.1.269 | |
 | Codex | `codex` | codex-cli 0.154.0 | |
 | DeepSeek Harness | `dsh` | 0.2.2-rc.5 | App only. Requires Node, OpenRouter and the web search setup below |
+| Gemini Neon | `agy` | 1.6.4 | App only. Requires Node, Antigravity CLI and Google AI Pro with Neon Extra High available |
 | pi | `pi` | 0.85.1 | Runs an OpenRouter model with the same file and shell tools. Needs an API key, kept in pi's own config, and isn't in the shipped roster (see [permissions](#what-members-are-allowed-to-do)) |
 
 Newer versions will usually be fine. When one isn't, it tends to show up as a member that starts and then sits
@@ -124,6 +125,17 @@ provider. Council shows web activity above the composer.
 The `[app]` table in `council.toml` applies only to the Mac app. New chat and verdict sheets
 map remembered Kimi selections to DeepSeek. Saved chats retain their original members and
 backend, including Kimi and pi sessions. The terminal client keeps its own roster.
+
+## Gemini Neon
+
+Install [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) and run
+`agy login` with your Google AI Pro account. Check that `agy models` lists `gemini-4-neon-xhigh`.
+Select **Gemini Neon** in a new chat or verdict. Use `@gemini` to direct a message to it.
+
+Council checks the account tier and sets **Extra High** each time Gemini connects, including
+when you resume a chat. If the CLI can't confirm the plan, model or effort, the member stops
+before receiving your prompt. Use `agy login --status` to check the login and `agy usage` to
+check your quota. You don't need an API key.
 
 ## Your first chat
 
@@ -201,9 +213,10 @@ Members get file and shell tools in the folder you chose. Check each member’s 
 | Claude Code | `--permission-mode acceptEdits --allowedTools WebSearch WebFetch` | Takes its file edits, looks things up, asks before running commands |
 | Codex | `--sandbox workspace-write -a on-request` | Writes stay inside your folder, asks when it wants more |
 | DeepSeek Harness | `workspace-write` | DSH asks for approval when needed. Web search uses the connected MCP server. |
+| Gemini Neon | Antigravity CLI defaults | Antigravity handles tools and sends approval requests to the member's terminal. |
 
-DeepSeek returns its final answer directly. Council posts the text on its behalf. If DSH asks to
-run a tool, open its terminal to see the request. Press **Y** to allow once or **N** to deny.
+Council posts the final answers from DeepSeek and Gemini on their behalf. If either asks to run
+a tool, open its terminal to see the request. Press **Y** to allow once or **N** to deny.
 
 When a member does stop to ask, it shows as "needs attention" in the sidebar with a card naming what it wants,
 and it waits. Click through to its terminal and answer there. The app never answers these for you.
@@ -251,7 +264,7 @@ delivery chain against scripted stand-ins without spending any model quota, and 
 
 ```bash
 app/build.sh test
-node --test app/Tools/integration/dsh-council.test.mjs
+node --test app/Tools/integration/*-council.test.mjs
 ```
 
 ## Licence

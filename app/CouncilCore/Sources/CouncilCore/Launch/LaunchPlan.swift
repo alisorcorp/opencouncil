@@ -8,18 +8,23 @@ public struct ToolLocations: Sendable, Equatable {
     public var kimi: URL?
     public var dsh: URL?
     public var dshBridge: URL?
+    public var agy: URL?
+    public var agyBridge: URL?
     private(set) var redirected = false
     public var council: URL?
 
-    public init(claude: URL? = nil, codex: URL? = nil, pi: URL? = nil, kimi: URL? = nil, dsh: URL? = nil, council: URL? = nil) {
-        self.claude = claude; self.codex = codex; self.pi = pi; self.kimi = kimi; self.dsh = dsh; self.council = council
+    public init(claude: URL? = nil, codex: URL? = nil, pi: URL? = nil, kimi: URL? = nil,
+                dsh: URL? = nil, agy: URL? = nil, council: URL? = nil) {
+        self.claude = claude; self.codex = codex; self.pi = pi; self.kimi = kimi; self.dsh = dsh
+        self.agy = agy; self.council = council
     }
 
     public init(shell: ShellEnvironment) {
         // kimi installs to ~/.kimi-code/bin and puts itself on PATH from `.zshrc`, which only an *interactive*
         // shell reads — `ShellEnvironment` tries an interactive login shell first for exactly this reason.
         self.init(claude: shell.which("claude"), codex: shell.which("codex"), pi: shell.which("pi"),
-                  kimi: shell.which("kimi"), dsh: shell.which("dsh"), council: shell.which("council"))
+                  kimi: shell.which("kimi"), dsh: shell.which("dsh"), agy: shell.which("agy"),
+                  council: shell.which("council"))
     }
 
     public func executable(for backend: CouncilConfig.Backend) -> URL? {
@@ -29,6 +34,7 @@ public struct ToolLocations: Sendable, Equatable {
         case .pi: return pi
         case .kimi: return kimi
         case .dsh: return dsh
+        case .agy: return agy
         case .openai: return nil
         }
     }
@@ -48,6 +54,7 @@ public struct ToolLocations: Sendable, Equatable {
             case .pi: pi = executable
             case .kimi: kimi = executable
             case .dsh: dsh = executable
+            case .agy: agy = executable
             case .openai: break          // a direct HTTP client; there is no terminal to redirect
             }
         }
@@ -74,7 +81,7 @@ public struct MemberLaunchSpec: Sendable, Equatable {
     /// From a chat's `config.json` member entry, as chat.py `build_members` wrote it (`chat_args` already
     /// include the effort flags and, for pi, `--provider/--model`).
     public init?(name: String, member: ChatConfig.Member) {
-        guard let b = member.backend.flatMap(CouncilConfig.Backend.init(rawValue:)), b.isTerminalBackend else { return nil }
+        guard let b = member.terminalBackend, b.isTerminalBackend else { return nil }
         self.init(name: name, backend: b, chatArgs: member.chatArgs ?? [], model: member.model ?? "", provider: member.provider)
     }
 
@@ -139,7 +146,7 @@ public struct LaunchPlan: Sendable, Equatable {
     /// The CLI session id this launch uses (pre-assigned for Claude Code and pi; Codex reports its own).
     public var sessionId: String?
     public var isResume: Bool
-    /// Scripted stand-ins for DSH use the same terminal paste as all other fake members.
+    /// Scripted stand-ins for ACP members use the same terminal paste as all other fake members.
     public var usesACP: Bool = false
 
     public init(backend: CouncilConfig.Backend, executable: URL, arguments: [String], environment: [String: String],
@@ -156,9 +163,12 @@ public enum LaunchError: Error, LocalizedError, Equatable {
     case toolMissing(CouncilConfig.Backend)
     case unsupportedBackend(String)
     case missingHarnessBridge
+    case missingAntigravityBridge
 
     public var errorDescription: String? {
         switch self {
+        case .toolMissing(.agy): return "Antigravity CLI (agy) is missing. Install it and run agy login with your Google AI Pro account."
+        case .missingAntigravityBridge: return "The Antigravity adapter is missing from Council.app."
         case .toolMissing(let b): return "\(b.rawValue) is not installed or not on your PATH"
         case .missingHarnessBridge: return "The DeepSeek Harness adapter is missing from Council.app."
         case .unsupportedBackend(let b): return "\(b) members cannot run in the app"
@@ -292,16 +302,30 @@ public enum LaunchPlanner {
             } else {
                 sessionId = nil
             }
-        case .dsh:
+        case .dsh, .agy:
             // ACP is a stdio protocol. The bundled adapter hosts one persistent session
             // and posts its final text, so the model needs no write access to the bus.
             if !context.tools.redirected {
-                guard let bridge = context.tools.dshBridge else { throw LaunchError.missingHarnessBridge }
-                args = ["node", bridge.path, exe.path, context.tools.councilCommand,
-                        member.provider ?? "openrouter", member.model]
+                let bridge: URL
+                let provider: String
+                if member.backend == .agy {
+                    guard let url = context.tools.agyBridge else { throw LaunchError.missingAntigravityBridge }
+                    bridge = url
+                    provider = member.provider ?? "google-ai-pro"
+                    // Use the signed-in personal plan even when the shell exports SDK credentials.
+                    for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS",
+                                "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"] {
+                        env.removeValue(forKey: key)
+                    }
+                } else {
+                    guard let url = context.tools.dshBridge else { throw LaunchError.missingHarnessBridge }
+                    bridge = url
+                    provider = member.provider ?? "openrouter"
+                    env["DSH_PERMISSION_MODE"] = reviewing ? "read-only" : "workspace-write"
+                    env["DSH_TELEMETRY_DISABLED"] = "1"
+                }
+                args = ["node", bridge.path, exe.path, context.tools.councilCommand, provider, member.model]
                 exe = URL(fileURLWithPath: "/usr/bin/env")
-                env["DSH_PERMISSION_MODE"] = reviewing ? "read-only" : "workspace-write"
-                env["DSH_TELEMETRY_DISABLED"] = "1"
             }
             if let id = resumeId { args += ["--resume", id] }
         case .openai:
@@ -309,7 +333,7 @@ public enum LaunchPlanner {
         }
         var plan = LaunchPlan(backend: member.backend, executable: exe, arguments: args, environment: env,
                               currentDirectory: context.cwd, sessionId: sessionId, isResume: isResume)
-        plan.usesACP = member.backend == .dsh && !context.tools.redirected
+        plan.usesACP = member.backend.usesACP && !context.tools.redirected
         if reviewing { try ReviewerAccess.protect(&plan, context: context) }
         return plan
     }

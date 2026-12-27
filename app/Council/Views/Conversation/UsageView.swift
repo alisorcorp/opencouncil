@@ -129,6 +129,7 @@ struct UsageView: View {
         switch backend {
         case "claude": "Usage from this member’s Claude Code session."
         case "codex": "Usage from this member’s Codex session."
+        case "agy": "Antigravity reports token counts and context use. Check your Google AI Pro quota with agy usage."
         case "dsh": "DeepSeek Harness reports. Last context shows how full the context window was."
         default: "Usage reports are unavailable for this member."
         }

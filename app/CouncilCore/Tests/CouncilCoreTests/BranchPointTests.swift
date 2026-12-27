@@ -157,7 +157,7 @@ final class BranchPointTests: XCTestCase {
         XCTAssertEqual(router.tick(now: now, ready: ["codex"]), [])
         for direct in [false, true] {
             let prompt = Briefing.briefing(name: "codex", members: ["claude", "codex"], cwd: "/project",
-                                           resumeDirectory: branch, directReply: direct, writer: "claude", branch: origin)
+                                           resumeDirectory: branch, backend: direct ? .dsh : .claude, writer: "claude", branch: origin)
             XCTAssertTrue(prompt.contains(branch.appendingPathComponent("transcript.md").path))
             XCTAssertTrue(prompt.contains("first 4 entries"))
             XCTAssertTrue(prompt.contains("read-only reviewer"))

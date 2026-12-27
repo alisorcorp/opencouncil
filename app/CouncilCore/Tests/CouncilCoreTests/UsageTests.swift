@@ -127,6 +127,19 @@ final class UsageTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent(ChatUsage.fileName).path))
     }
 
+    func testAntigravityStopCountsOnlyOnceForTheMatchingSession() async throws {
+        let dir = try directory()
+        let recorder = start(.agy, in: dir, resume: true, member: "gemini")
+        let counts: JSONValue = .object(["input": .number(40), "output": .number(7)])
+        send(recorder, "agy", "Stop", ["session_id": .string(other), "tokens": counts], member: "gemini")
+        send(recorder, "agy", "Stop", ["tokens": counts, "context": .object(["used": .number(23), "size": .number(100)])],
+             member: "gemini")
+        send(recorder, "agy", "Stop", ["tokens": counts], member: "gemini")
+        let report = await UsageRecorder.snapshot(from: dir)
+        XCTAssertEqual(report.members["gemini"]?.tokens?.total, 47)
+        XCTAssertEqual(report.members["gemini"]?.context?.used, 23)
+    }
+
     func testContextIsNotSpentAndReportedZeroIsDistinctFromMissing() async throws {
         let dir = try directory()
         let dsh = start(.dsh, in: dir)

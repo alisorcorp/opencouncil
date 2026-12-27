@@ -34,19 +34,24 @@ public struct CouncilConfig: Sendable, Equatable {
     }
 
     public enum Backend: String, Sendable, Equatable, CaseIterable {
-        case claude, codex, pi, kimi, dsh, openai
+        case claude, codex, pi, kimi, dsh, agy, openai
 
         /// Backends the app can host as interactive terminals (R12). `openai` members are direct HTTP
         /// clients without a terminal and are out of scope for the app's first version.
         public var isTerminalBackend: Bool {
             switch self {
-            case .claude, .codex, .pi, .kimi, .dsh: return true
+            case .claude, .codex, .pi, .kimi, .dsh, .agy: return true
             case .openai: return false
             }
         }
 
         /// The app can host additional members without a corresponding herdr agent kind.
-        public var isCLIBackend: Bool { self != .kimi && self != .dsh }
+        public var isCLIBackend: Bool { self != .kimi && !usesACP }
+
+        /// The adapter posts the final answer on behalf of these members.
+        public var usesACP: Bool { self == .dsh || self == .agy }
+
+        var webSearchTool: String { self == .dsh ? "mcp__web__web_search" : "your web search tool" }
     }
 
     public struct Member: Sendable, Equatable, Identifiable {

@@ -47,18 +47,19 @@ public final class UsageRecorder: @unchecked Sendable {
 
     public func observe(_ raw: RawEvent) {
         let member = raw.member, backend = raw.backend, hook = raw.hook
-        guard backends[member] == backend, ["claude", "codex", "dsh"].contains(backend),
+        let usesACP = CouncilConfig.Backend(rawValue: backend)?.usesACP == true
+        guard backends[member] == backend, usesACP || backend == "claude" || backend == "codex",
               ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "Interrupt", "SessionEnd"].contains(hook),
               let session = raw.payload["session_id"]?.stringValue ?? raw.payload["thread_id"]?.stringValue,
               !session.isEmpty else { return }
         let path = raw.payload["transcript_path"]?.stringValue
         let continuing = ["resume", "fork"].contains(raw.payload["source"]?.stringValue ?? "")
-        let acp: JSONValue? = backend == "dsh" && (hook == "Stop" || hook == "StopFailure") ? raw.payload : nil
+        let acp: JSONValue? = usesACP && (hook == "Stop" || hook == "StopFailure") ? raw.payload : nil
         Self.queue.async { [self] in
             guard let launch = launches[member] else { return }
             if launch.session == nil && hook == "SessionStart" { launch.session = session }
             guard launch.session == session else { return }
-            if launch.transcript == nil, backend != "dsh", let path {
+            if launch.transcript == nil, !usesACP, let path {
                 launch.transcript = TranscriptUsage(session: session, path: path, root: launch.root,
                                                     claude: backend == "claude", resumed: launch.resumed || continuing)
             }

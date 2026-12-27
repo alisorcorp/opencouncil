@@ -51,6 +51,7 @@ final class ChatArgsParityTests: XCTestCase {
                              "danger-full-access", "--approve-for-me"]),
         .kimi: .asksUnless(["--auto"]),
         .dsh: .asksUnless(["danger-full-access"]),
+        .agy: .asksUnless(["--dangerously-skip-permissions"]),
         .pi: .noGate,
         .openai: .noTools,
     ]

@@ -129,7 +129,7 @@ extension SessionViewModel {
         do {
             guard config?.members[check.recipient] != nil else { throw CrossCheck.Issue.invalidMember }
             guard !isMuted(check.recipient) else { throw CrossCheck.Issue.muted }
-            _ = try check.prompt(messages: messages, directReply: config?.members[check.recipient]?.backend == "dsh")
+            _ = try check.prompt(messages: messages, backend: config?.members[check.recipient]?.terminalBackend)
             if !isLive { startMembers(resume: wasLive) }
             guard let rt = runtime else {
                 let reason = capReached ? "Start the members, then send your request." : startError ?? CrossCheck.Issue.unavailable.localizedDescription

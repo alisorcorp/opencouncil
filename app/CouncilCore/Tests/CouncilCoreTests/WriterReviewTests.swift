@@ -42,7 +42,7 @@ final class WriterReviewTests: XCTestCase {
     }
 
     private var context: LaunchContext {
-        let tools = ToolLocations(claude: reader, codex: reader, pi: reader, kimi: reader, dsh: reader)
+        let tools = ToolLocations(claude: reader, codex: reader, pi: reader, kimi: reader, dsh: reader, agy: reader)
         return LaunchContext(sessionDir: session, cwd: alias,
                              baseEnvironment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "CODEX_HOME": root.path],
                              tools: tools, effort: "high", writer: "writer")
@@ -95,7 +95,7 @@ final class WriterReviewTests: XCTestCase {
         for direct in [true, false] {
             func brief(_ member: String, writer: String?) -> String {
                 Briefing.briefing(name: member, members: ["author", "reviewer"], cwd: project.path,
-                                  resumeDirectory: session, directReply: direct, writer: writer)
+                                  resumeDirectory: session, backend: direct ? .dsh : .claude, writer: writer)
             }
             XCTAssertTrue(brief("author", writer: "author").contains("only writer"))
             let review = brief("reviewer", writer: "author")
@@ -137,10 +137,11 @@ final class WriterReviewTests: XCTestCase {
     }
 
     func testSandboxProtectsLiveProjectAndLeavesOnlyTheBusWritableInTheChat() throws {
-        for backend in [CouncilConfig.Backend.claude, .pi, .kimi, .dsh, .codex] {
+        let backends = CouncilConfig.Backend.allCases.filter(\.isTerminalBackend)
+        for backend in backends {
             var ctx = context
             ctx.resumeSessionId = "restore"
-            if backend == .codex || backend == .dsh { ctx.tools.redirectTerminalBackends(to: reader) }
+            if backend == .codex || backend.usesACP { ctx.tools.redirectTerminalBackends(to: reader) }
             let spec = MemberLaunchSpec(name: "reviewer", backend: backend, chatArgs: ["--auto", "--dangerously-skip-permissions"])
             let plan = try LaunchPlanner.plan(member: spec, context: ctx)
             XCTAssertEqual(plan.executable.path, "/usr/bin/sandbox-exec")
@@ -151,9 +152,9 @@ final class WriterReviewTests: XCTestCase {
         }
         XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("source"), encoding: .utf8), "original")
         XCTAssertEqual(try String(contentsOf: session.appendingPathComponent("chat.jsonl"), encoding: .utf8),
-                       String(repeating: "reply\n", count: 5))
+                       String(repeating: "reply\n", count: backends.count))
         XCTAssertEqual(try String(contentsOf: session.appendingPathComponent("events.jsonl"), encoding: .utf8),
-                       String(repeating: "event\n", count: 5))
+                       String(repeating: "event\n", count: backends.count))
     }
 
     func testDSHStillUsesACPAndTheWebAdapter() throws {
@@ -166,6 +167,19 @@ final class WriterReviewTests: XCTestCase {
         XCTAssertEqual(plan.environment["DSH_PERMISSION_MODE"], "read-only")
         XCTAssertTrue(plan.arguments.contains(ctx.tools.dshBridge!.path))
         XCTAssertEqual(plan.arguments.suffix(2), ["openrouter", spec.model])
+    }
+
+    func testNeonReviewerKeepsTheSandboxAndDoesNotBypassApprovals() throws {
+        var ctx = context
+        ctx.tools.agyBridge = root.appendingPathComponent("agy-council.mjs")
+        let spec = MemberLaunchSpec(name: "gemini", backend: .agy, chatArgs: ["--dangerously-skip-permissions"],
+                                    model: "gemini-4-neon-xhigh", provider: "google-ai-pro")
+        let plan = try LaunchPlanner.plan(member: spec, context: ctx)
+        XCTAssertTrue(plan.usesACP)
+        XCTAssertEqual(plan.executable.path, "/usr/bin/sandbox-exec")
+        XCTAssertTrue(plan.arguments.contains(ctx.tools.agyBridge!.path))
+        XCTAssertFalse(plan.arguments.contains("--dangerously-skip-permissions"))
+        XCTAssertEqual(plan.arguments.suffix(2), ["google-ai-pro", spec.model])
     }
 
     func testNoLaunchIfTheFolderCannotBeResolved() {

@@ -18,6 +18,8 @@ public struct ChatConfig: Codable, Sendable, Equatable {
         public var chatKind: String?
         public var agent: String?
 
+        public var terminalBackend: CouncilConfig.Backend? { backend.flatMap(CouncilConfig.Backend.init(rawValue:)) }
+
         enum CodingKeys: String, CodingKey {
             case name, backend, label, model, provider, agent
             case chatArgs = "chat_args"

@@ -6,14 +6,6 @@ import * as zlib from 'node:zlib';
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 
-export function recordMeter(turn, { used, size, cost }) {
-  if (count(used) && count(size) && size > 0) turn.context = { used, size };
-  if (Number.isFinite(cost?.amount) && cost.amount >= 0 && typeof cost.currency === 'string'
-      && /^[A-Z]{3}$/.test(cost.currency)) {
-    turn.cost = { amount: cost.amount, currency: cost.currency };
-  }
-}
-
 function counts(u) {
   if (!count(u?.inputTokens) || !count(u.outputTokens) || !count(u.totalTokens)
       || u.totalTokens < u.inputTokens + u.outputTokens) return;

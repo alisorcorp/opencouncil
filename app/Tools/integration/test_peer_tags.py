@@ -1,4 +1,4 @@
-"""Exercise the command used by both the interactive members and the DSH bridge."""
+"""Exercise the command used by both the interactive members and the ACP adapters."""
 
 import json
 import os
@@ -87,6 +87,22 @@ class PeerTagTests(unittest.TestCase):
         self.assertEqual(self.post(message), ("@deepseek — check the inputs.\n\n@codex, can you reproduce it?"
                                               "\n\n@deepseek, thanks.", ["deepseek", "codex"]))
         self.assertEqual(self.post("DeepSeek Harness, please check."), ("@deepseek, please check.", ["deepseek"]))
+
+    def test_neon_address_only_routes_to_the_app_member(self):
+        self.turn(autoTagPeers=True)
+        path = self.chat / "config.json"
+        config = json.loads(path.read_text())
+        config["order"].append("gemini")
+        line = "Gemini Neon, please check this."
+        for backend in ("pi", "agy"):
+            config["members"]["gemini"] = {"backend": backend}
+            path.write_text(json.dumps(config))
+            expected = ("@gemini, please check this.", ["gemini"]) if backend == "agy" else (line, [])
+            self.assertEqual(self.post(line), expected)
+        self.assertEqual(self.post("Gemini, confirm."), ("@gemini, confirm.", ["gemini"]))
+        quoted = "> Gemini Neon, confirm.\n\nGemini Neon is available."
+        self.assertEqual(self.post(quoted), (quoted, []))
+        self.assertEqual(self.post(line, sender="gemini"), (line, []))
 
     def test_prose_code_quotations_and_self_references_stay_plain(self):
         self.turn(autoTagPeers=True)

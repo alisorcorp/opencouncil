@@ -99,7 +99,7 @@ public enum Briefing {
 
     /// The opening briefing. `resumeDirectory` adds the "read the transcript first" bullet for a resumed chat.
     public static func briefing(name: String, members: [String], cwd: String, resumeDirectory: URL? = nil,
-                                pinnedIdentity: Bool = true, directReply: Bool = false, writer: String? = nil,
+                                pinnedIdentity: Bool = true, backend: CouncilConfig.Backend? = nil, writer: String? = nil,
                                 branch: BranchOrigin? = nil) -> String {
         let others = members.filter { $0 != name }
         let rule = addressRule(name: name, members: members)
@@ -114,13 +114,13 @@ public enum Briefing {
                     "Suggest fixes in chat. Do not edit files, request write access or delegate edits."
             }
         }
-        if directReply {
+        if let backend, backend.usesACP {
             let peers = others.map { "@" + $0 }.joined(separator: ", ")
             var text = """
             You are @\(name) in a shared council chat with @user\(peers.isEmpty ? "" : " and " + peers).
             Council posts your final answer automatically. Do not run council post.
             Keep replies concise.
-            Use your tools when needed. Use mcp__web__web_search for web searches and cite sources.
+            Use your tools when needed. Use \(backend.webSearchTool) for web searches and cite sources.
             If asked to wrap up, give your conclusion without mentions.
             """
             if !rule.isEmpty { text += "\n" + rule }

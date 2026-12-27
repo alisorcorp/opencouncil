@@ -353,7 +353,7 @@ final class SessionRuntime {
         messages = history
         router = ChatRouter(members: members, budget: appState.budget ?? config.budget ?? 20, history: messages,
                             independentRound: appState.independentRound, mentionRoster: config.order)
-        router.directReplyMembers = Set(members.filter { config.members[$0]?.backend == "dsh" })
+        router.directReplyMembers = Set(members.filter { config.members[$0]?.terminalBackend?.usesACP == true })
         router.muted = Set(appState.muted)
     }
 
@@ -421,7 +421,7 @@ final class SessionRuntime {
                 || independentRound?.members.contains(name) == true
             let text = Briefing.briefing(name: name, members: config.order, cwd: cwd.path,
                                          resumeDirectory: !frozen && (resuming || branchOrigin != nil) ? directory : nil,
-                                         directReply: config.members[name]?.backend == "dsh",
+                                         backend: config.members[name]?.terminalBackend,
                                          writer: config.writer, branch: frozen ? nil : branchOrigin)
                 + (frozen ? "\nDo not read the live log or transcript. Wait for a delivery with its own context." : "")
             performSupervisor(supervisor.send(text, to: name, upTo: messages.last?.id ?? 0, now: now,
@@ -452,7 +452,7 @@ final class SessionRuntime {
         guard runID != nil, members.contains(member), hosts[member]?.isRunning == true,
               !state(of: member).hasGivenUp else { throw CrossCheck.Issue.unavailable }
         guard !muted.contains(member) else { throw CrossCheck.Issue.muted }
-        _ = try check.prompt(messages: messages, directReply: config.members[member]?.backend == "dsh")
+        _ = try check.prompt(messages: messages, backend: config.members[member]?.terminalBackend)
         try checks.enqueue(check)
         runRouter()
     }
@@ -467,7 +467,7 @@ final class SessionRuntime {
             }
             guard !router.hasPendingDelivery(for: member), readyForDelivery.contains(member) else { continue }
             do {
-                let prompt = try check.prompt(messages: messages, directReply: config.members[member]?.backend == "dsh")
+                let prompt = try check.prompt(messages: messages, backend: config.members[member]?.terminalBackend)
                 checks.begin(check)
                 performSupervisor(supervisor.send(prompt, to: member, upTo: messages.last?.id ?? 0,
                                                    now: now, deliveryID: check.current.deliveryID))
@@ -763,7 +763,7 @@ final class SessionRuntime {
 }
 
 extension RawEvent {
-    /// `council event` writes local seconds. The pi and DSH adapters include an ISO time zone.
+    /// `council event` writes local seconds. The pi and ACP adapters include an ISO time zone.
     var date: Date? {
         if ts.utf8.count == 19 { return MessageTime.parse(ts) }
         return try? Date.ISO8601FormatStyle(includingFractionalSeconds: ts.contains(".")).parse(ts)

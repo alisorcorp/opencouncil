@@ -1367,12 +1367,14 @@ def _tag_peer_addresses(text: str, sender: str, bus: Bus) -> str:
     if "deepseek" in peers and bus.cfg.get("members", {}).get("deepseek", {}).get("backend") == "dsh":
         peers.setdefault("dsh", "deepseek")
         peers["deepseek harness"] = "deepseek"
+    if "gemini" in peers and bus.cfg.get("members", {}).get("gemini", {}).get("backend") == "agy":
+        peers["gemini neon"] = "gemini"
     if not peers:
         return text
 
     # A name must open a line and be set off from the rest of the sentence.
     # Skip Markdown blockquotes, indented code, already tagged names and ordinary references.
-    address = re.compile(r"^( {0,3}(?:[-+*][ \t]+)?)(\*\*|__|)([a-z][a-z0-9_-]*?(?: harness)?)\2"
+    address = re.compile(r"^( {0,3}(?:[-+*][ \t]+)?)(\*\*|__|)([a-z][a-z0-9_-]*?(?: harness| neon)?)\2"
                          r"([,:][ \t]+|[ \t]*[—–][ \t]*|[ \t]+-[ \t]+)(\S+)", re.I)
     lines = text.splitlines(keepends=True)
     visible = None

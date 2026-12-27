@@ -242,6 +242,7 @@ struct MemberToggle: View {
 private extension CouncilConfig.Member {
     var detail: String {
         guard isAvailable else { return "\(backendName) · no terminal, not available in the app" }
+        if backend == .agy { return "Google AI Pro · Antigravity CLI · Extra High" }
         if backend == .dsh { return "OpenRouter · DeepSeek Flash Latest · Web search" }
         return model.isEmpty ? backendName : "\(backendName) · \(model)"
     }

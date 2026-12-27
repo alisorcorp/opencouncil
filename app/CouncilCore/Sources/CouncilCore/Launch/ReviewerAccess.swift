@@ -32,7 +32,7 @@ enum ReviewerAccess {
             args = ["--tools", "read,grep,find,ls,bash", "--offline", "--no-mcp"]
             if let provider = member.provider, !provider.isEmpty { args += ["--provider", provider] }
             if !member.model.isEmpty { args += ["--model", member.model] }
-        case .kimi, .dsh, .openai:
+        case .kimi, .dsh, .agy, .openai:
             break
         }
         if let effort, effort != "default", let flags = ChatSessionFactory.effortArgs[member.backend] {

@@ -91,6 +91,12 @@ label = "DeepSeek Harness"
 provider = "openrouter"
 model = "~deepseek/deepseek-flash-latest"
 
+[app.members.gemini]
+backend = "agy"
+label = "Gemini Neon"
+provider = "google-ai-pro"
+model = "gemini-4-neon-xhigh"
+
 # Direct HTTP alternative without tools (any OpenAI-compatible endpoint):
 # [members.gemini-api]
 # backend = "openai"

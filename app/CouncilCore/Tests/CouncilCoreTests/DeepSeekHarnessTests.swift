@@ -65,7 +65,7 @@ final class DeepSeekHarnessTests: XCTestCase {
             XCTAssertTrue(text.contains("What's new?"))
             XCTAssertEqual(text.contains("council post --as"), member == "claude")
         }
-        let hello = Briefing.briefing(name: "deepseek", members: ["claude", "deepseek"], cwd: "/tmp", directReply: true)
+        let hello = Briefing.briefing(name: "deepseek", members: ["claude", "deepseek"], cwd: "/tmp", backend: .dsh)
         XCTAssertTrue(hello.contains("mcp__web__web_search"))
         XCTAssertTrue(Briefing.reaction(name: "deepseek", messages: [], directReply: true).contains("[NO_REPLY]"))
         let prompt = VerdictPrompts.memberPaste(name: "deepseek", round: 1, rounds: 1, length: "short",

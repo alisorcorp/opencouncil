@@ -469,7 +469,7 @@ final class VerdictRuntime {
         guard let host = hosts[member], host.isRunning else { return }
         host.inputLocked = true
         lockedMembers.insert(member)
-        let direct = sessionConfig.members[member]?.backend == "dsh"
+        let direct = sessionConfig.members[member]?.terminalBackend?.usesACP == true
         await host.paste(direct ? VerdictPrompts.directReply(text, name: member) : text)
     }
 

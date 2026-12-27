@@ -40,8 +40,9 @@ members" banner or by sending the first message. Each gets `COUNCIL_CHAT` and `C
 so `council post` can't post as somebody else.
 
 The app tails `events.jsonl` to know when a member started, took the prompt, ran a tool, finished, or
-needs a person. Most CLIs append events through `council event` hooks. DeepSeek Harness reports them
-over the Agent Client Protocol (ACP) and its adapter writes the events directly. `EventNormalizer`
+needs a person. Most CLIs append events through `council event` hooks. DeepSeek Harness and
+Antigravity CLI report them over the Agent Client Protocol (ACP). Their shared adapter writes
+the events directly. `EventNormalizer`
 translates the different payload formats for the supervisor.
 
 Clicking an agent in the sidebar shows its terminal. While the app is pasting into a terminal, keyboard input to
@@ -61,13 +62,19 @@ Some members need extra setup.
   to the new home separately. Council's own transcript stays in the chat directory.
 - **DeepSeek Harness** runs through `app/Resources/dsh-council.mjs`. The adapter starts the ACP
   profile with `dsh-openrouter.yml`, registers the web search server on both new and resumed sessions,
-  and checks the selected provider and model before announcing readiness. Council sends each prompt
-  as a JSON string framed by a record separator and a newline. Only a separate Y or N keystroke
-  answers a permission request. The adapter feeds the final reply to `council post` on stdin.
-  An optional reaction can return `[NO_REPLY]` to stay silent. Fake mode bypasses the adapter.
+  and checks the selected provider and model before announcing readiness.
+- **Gemini Neon** runs through `app/Resources/agy-council.mjs` and the signed-in Antigravity CLI.
+  The adapter checks the Google AI Pro tier, selects `gemini-4-neon-xhigh` and checks both the
+  model and thought level before publishing `SessionStart`. Resume can reset the thought level,
+  so it repeats the checks on every connection. Older pi sessions keep the route in their saved config.
 - **Kimi Code** remains available for saved chats. It takes hooks only from the config file in its data directory, so each member gets a
   `KIMI_CODE_HOME` of its own under the chat: the user's config regenerated with council's hooks, credentials
   symlinked rather than copied, and the working folder's trust written in advance.
+
+For both ACP members, `app/Resources/acp-council.mjs` reads each prompt as a JSON string framed
+by a record separator and a newline. Only a separate Y or N keystroke answers a permission request.
+The adapter feeds the final reply to `council post` on stdin. An optional reaction can return
+`[NO_REPLY]` to stay silent. Fake mode bypasses the adapter.
 
 Claude Code and Kimi get `--add-dir` and Codex gets a writable root for the chat directory. This lets
 them run `council post` even when the working folder is elsewhere.
@@ -79,8 +86,8 @@ extension, and it is why the shipped roster has no pi member and why `ChatArgsPa
 backend as either asking, ungated or tool-free instead of scanning everything for dangerous-looking flags.
 
 `UsageRecorder` listens to live hooks for the launched member and session. A background queue reads
-numeric usage from the corresponding Claude or Codex transcript. The DSH adapter includes reported
-usage in its stop event. Only the totals, context meter and cumulative cost baseline go in `usage.json`.
+numeric usage from the corresponding Claude or Codex transcript. Both ACP adapters include reported
+usage in their stop events. Only the totals, context meter and cumulative cost baseline go in `usage.json`.
 Opening a chat doesn't scan CLI history, backfill earlier sessions or contact a provider.
 
 ## Routing
@@ -158,7 +165,7 @@ normal.
 ```bash
 app/Tools/integration/fake-member-flows.sh
 app/Tools/integration/fake-member-flows.sh crash deaf
-node --test app/Tools/integration/dsh-council.test.mjs    # offline ACP server and post recorder
+node --test app/Tools/integration/*-council.test.mjs    # offline ACP servers and post recorders
 ```
 
 Don't run `build.sh` while the suite is running. It regenerates the Xcode project the suite is building against.
