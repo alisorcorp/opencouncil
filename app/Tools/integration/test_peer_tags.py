@@ -32,10 +32,15 @@ class PeerTagTests(unittest.TestCase):
         roster = bus.members
         for case in json.loads(examples.read_text()):
             bus.cfg["order"] = case.get("members", roster)
+            expanded = case["text"].replace("{fill}", "x" * case.get("fillCount", 0))
             for newline in ("\n", "\r\n"):
-                text = case["text"].replace("\n", newline)
-                with self.subTest(text=text):
+                text = expanded.replace("\n", newline)
+                with self.subTest(text=case["text"], newline=newline):
                     self.assertEqual(bus.mentions(text), case["to"])
+
+    def test_inline_literals_do_not_hide_the_only_recipient(self):
+        text = 'Use `🌕 " @all` here. @CoDeX, check `"` there?'
+        self.assertEqual(self.post(text, sender="user", pinned=False), (text, ["codex"]))
 
     def test_a_quoted_all_hands_never_expands_a_targeted_member_post(self):
         self.turn(autoTagPeers=True)

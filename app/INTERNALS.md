@@ -52,6 +52,13 @@ Some members need extra setup.
 - **Claude Code** gets a settings file merged with the app's hooks, passed with `--settings`.
   Lean launch appends `--strict-mcp-config` to skip the usual MCP configuration. Claude reviewers
   already use that flag. This setting has no effect on Claude in a terminal outside Council.
+- **Codex** inherits the CLI's [state locations](https://learn.chatgpt.com/docs/config-file/environment-variables#core-locations).
+  Council saves the CLI thread ID and uses it on resume. With codex-cli 0.174.0, two local
+  clients using separate `CODEX_SQLITE_HOME` directories still discovered the same session files
+  and shared the lock that allows only one writer per thread. A separate `CODEX_HOME` also
+  separates the session files, but the new home cannot resume an ID from the original home.
+  Any future opt-in should keep each chat on the home it started with and let the user sign in
+  to the new home separately. Council's own transcript stays in the chat directory.
 - **DeepSeek Harness** runs through `app/Resources/dsh-council.mjs`. The adapter starts the ACP
   profile with `dsh-openrouter.yml`, registers the web search server on both new and resumed sessions,
   and checks the selected provider and model before announcing readiness. Council sends each prompt
@@ -91,6 +98,8 @@ from the budget and is skipped while wrapping up.
 The composer and send preflight share `ComposerRouting`. An unknown handle needs an explicit
 choice before sending. `@dsh` expands to `@deepseek` if there is no member named `dsh`.
 The terminal chat and `council post` use `ChatBus` for the same Markdown and quotation rules.
+Both scanners hide code first. Inline backticks need a matching run of the same length.
+A quotation hides addresses only when it closes on the same line.
 Both parsers run the examples in `CouncilCore/Tests/CouncilCoreTests/Fixtures/mentions.json`.
 All members still share the log.
 

@@ -7,16 +7,41 @@ final class MentionRoutingTests: XCTestCase {
     func testSameRecipientsAsCouncilPost() throws {
         struct Example: Decodable {
             let text: String
+            let fillCount: Int?
             let members: [String]?
             let to: [String]
         }
         let data = try Data(contentsOf: Fixtures.root.appendingPathComponent("mentions.json"))
         for example in try JSONDecoder().decode([Example].self, from: data) {
+            let expanded = example.text.replacingOccurrences(of: "{fill}", with: String(repeating: "x", count: example.fillCount ?? 0))
             for newline in ["\n", "\r\n"] {
-                let text = example.text.replacingOccurrences(of: "\n", with: newline)
-                XCTAssertEqual(Mentions.extract(from: text, members: example.members ?? roster), example.to, text)
+                let text = expanded.replacingOccurrences(of: "\n", with: newline)
+                XCTAssertEqual(Mentions.extract(from: text, members: example.members ?? roster), example.to, example.text)
             }
         }
+    }
+
+    func testLargePastesDoNotExhaustTheQuotationScanner() {
+        for text in [
+            "\"" + String(repeating: "x", count: 4_000_000) + " @all\" @codex",
+            "‘" + String(repeating: "isn’t ", count: 120_000) + " @all’ @codex",
+            String(repeating: "“ ", count: 20_000) + "@codex",
+        ] {
+            XCTAssertEqual(Mentions.extract(from: text, members: roster), ["codex"])
+        }
+    }
+
+    func testCodeDoesNotMoveTokensOrBroadenUserDelivery() throws {
+        let dir = try Fixtures.tempDir("code-routing")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let text = "Use `🌕 \" @all` here. @CoDeX, check `\"` there?"
+        let parsed = Mentions(in: text + " @", members: roster)
+        XCTAssertEqual(parsed.tokens.map(\.spelling), ["CoDeX", ""])
+        let message = try Bus(directory: dir).append(sender: "user", text: text, members: roster)
+        XCTAssertEqual(message.text, text)
+        var router = ChatRouter(members: roster, budget: 2)
+        router.append([message])
+        XCTAssertEqual(roster.filter { router.hasPendingDelivery(for: $0) }, ["codex"])
     }
 
     func testAliasKeepsTheOriginalPostAndDeduplicatesAddresses() throws {

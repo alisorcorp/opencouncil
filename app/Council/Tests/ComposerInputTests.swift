@@ -57,12 +57,15 @@ final class ComposerInputTests: XCTestCase {
     func testOnlyOffersMentionsAtRouterBoundaries() {
         let view = NSTextView()
         for text in ["email@codex", "https://example.com/@codex", "(@codex", "🙃@codex", "@codex.",
-                     "> @codex", "text `say @codex", "```js\n @codex", "~~~sh\n@dsh"] {
+                     "> @codex", "```js\n @codex", "~~~sh\n@dsh"] {
             view.string = text
             view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
             XCTAssertNil(ComposerTextView.MentionQuery.atCaret(in: view), text)
         }
-        for text in ["@Test_1-a", "🙃 @Test_1-a", "hello\n@Test_1-a"] {
+        view.string = "text `say @codex`"
+        view.setSelectedRange(NSRange(location: view.string.utf16.count - 1, length: 0))
+        XCTAssertNil(ComposerTextView.MentionQuery.atCaret(in: view))
+        for text in ["@Test_1-a", "🙃 @Test_1-a", "hello\n@Test_1-a", "one ` before @Test_1-a"] {
             view.string = text
             view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
             let query = ComposerTextView.MentionQuery.atCaret(in: view)

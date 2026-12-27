@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import contextlib
 import datetime as dt
 import fcntl
@@ -46,42 +47,100 @@ WRAP_RE = re.compile(r"\bwrap(?:ping)?\s+(?:it|this|things)?\s*up\b|^/wrap\b", r
 # Keep the original, literal handle syntax for clients that import the low-level Bus.
 MENTION_RE = re.compile(r"(?<!\S)@([a-z][a-z0-9_-]*)", re.I)
 
-# Match the Mac app's Mentions.swift. Both implementations run the same routing fixtures.
-# A quote cannot close on an apostrophe in a contraction or at the start of 'em.
-_INLINE_CODE = r"`+[^`\r\n]+`+(?!`)"
+# Keep the Markdown and quotation rules in sync with CouncilCore's Mentions.swift.
+_MARKUP = re.compile(r"^[ \t]*(?:>[^\r\n]*|(`{3,}|~{3,})([^`\r\n]*)(?=\r?$))|(`+)", re.MULTILINE)
 _MENTION_SCAN = re.compile(
-    r"^[ \t]*(?:>[^\r\n]*|(`{3,}|~{3,})([^`\r\n]*)(?=\r?$))"
-    r"|(`+)"
-    rf'|(?<!\w)(?:"(?:[^"\r\n`]|{_INLINE_CODE})*"|“(?:[^”\r\n`]|{_INLINE_CODE})*”'
-    rf"|'(?:[^'\r\n`]|(?<=\w)'(?=\w)|{_INLINE_CODE})*'(?!\w)"
-    rf"|‘(?:[^’\r\n`]|(?<=\w)’(?=\w)|{_INLINE_CODE})*’(?!\w))"
-    r"|(?<!\S)@([a-zA-Z0-9_-]+)(?![a-zA-Z0-9_/-])", re.MULTILINE,
+    r"(?<!\S)@([a-zA-Z0-9_-]+)(?![a-zA-Z0-9_/-])"
+    r'''|(?P<after_word>(?<=\w))?(?P<quote>["'“”‘’])(?P<before_word>(?=\w))?'''
+    r"|[\r\n]+"
 )
+_CLOSING = {'"': '"', "'": "'", "“": "”", "‘": "’"}
 WHITE = "\033[97m"
 
 
 # --------------------------------------------------------------------- bus ---
-def mention_matches(text: str):
-    """Yield complete handles in prose, in source order. Code and quotations stay literal."""
-    if "@" not in text:
-        return
+def _prose(text: str) -> str:
+    """Hide code before pairing quotes. Preserve line breaks, boundaries and character offsets."""
+    hidden = []
+    runs = []
+
+    def finish_inline():
+        if not runs:
+            return
+        # Only open spans that have a matching run in this block.
+        left = collections.Counter(len(run[0]) for run in runs)
+        opening = None
+        for run in runs:
+            size = len(run[0])
+            left[size] -= 1
+            if opening is not None:
+                if len(opening[0]) == size:
+                    hidden.append((opening.start(), run.end()))
+                    opening = None
+            elif left[size]:
+                opening = run
+        runs.clear()
+
     fence = None
-    ticks = None
-    for match in _MENTION_SCAN.finditer(text):
-        marker, tail, delimiter, name = match.groups()
+    for match in _MARKUP.finditer(text):
+        marker, tail, delimiter = match.groups()
         if marker:
             if fence is None:
-                fence, ticks = marker, None
-            elif marker.startswith(fence) and not tail.strip():
+                finish_inline()
+                fence = (match.start(), marker)
+            elif marker.startswith(fence[1]) and not tail.strip():
+                hidden.append((fence[0], match.end()))
                 fence = None
         elif fence is None:
             if delimiter:
-                if ticks is None:
-                    ticks = delimiter
-                elif ticks == delimiter:
-                    ticks = None
-            elif ticks is None and name:
-                yield match
+                runs.append(match)
+            else:
+                finish_inline()
+                hidden.append(match.span())  # quoted line
+    if fence is not None:
+        hidden.append((fence[0], len(text)))
+    finish_inline()
+    if not hidden:
+        return text
+    parts, pos = [], 0
+    for start, end in hidden:
+        parts.extend((text[pos:start], re.sub(r"[^\r\n]+", lambda m: "#" * len(m[0]), text[start:end])))
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+def mention_matches(text: str):
+    """Keep provisional handles until a matching quote proves they are literal."""
+    if "@" not in text:
+        return
+    found, pending = [], []
+    for match in _MENTION_SCAN.finditer(_prose(text)):
+        if match[1]:
+            found.append(match)
+            continue
+        mark = match["quote"]
+        if mark is None:  # quotations end at line breaks
+            pending.clear()
+            continue
+
+        after_word = match["after_word"] is not None
+        before_word = match["before_word"] is not None
+        # At most one pending opener per quote style on this line.
+        i = next((i for i, (end, _) in enumerate(pending) if end == mark), None)
+        if i is not None:
+            if before_word and mark in "'’":
+                if after_word:  # isn't
+                    continue
+                del pending[i]  # 'em cannot close an earlier 'cause
+            else:
+                del found[pending[i][1]:]
+                del pending[i:]
+                continue
+        end = _CLOSING.get(mark)
+        if not after_word and end and all(other != end for other, _ in pending):
+            pending.append((end, len(found)))
+    yield from found
 
 
 def readable(text: str) -> str:
@@ -163,7 +222,7 @@ class ChatBus(Bus):
         roster[USER] = USER
         found = {}
         for match in mention_matches(text):
-            name = match[4].lower()
+            name = match[1].lower()
             if name in ("all", "everyone"):
                 found.update(dict.fromkeys(self.members))
             elif name in roster:

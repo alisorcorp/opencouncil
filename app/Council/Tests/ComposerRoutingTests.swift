@@ -39,6 +39,24 @@ final class ComposerRoutingTests: XCTestCase {
     }
 
     @MainActor
+    func testPreviewAndSavedRecipientsAgreeForCodeAndLongQuotes() throws {
+        let vm = try chat()
+        defer { vm.close() }
+        let drafts = [
+            "Use `\"` here. @codex, check `\"` there?",
+            "How do I type a backtick (`)? @codex, please check.",
+            "“" + String(repeating: "x", count: 50_000) + " @all” @codex, check this.",
+        ]
+        for text in drafts {
+            XCTAssertEqual(vm.routing(for: text).recipients, ["codex"])
+            XCTAssertTrue(vm.send(text))
+        }
+        let posts = try Bus(directory: vm.summary.directory).readAll()
+        XCTAssertEqual(posts.map(\.text), drafts)
+        XCTAssertEqual(posts.map(\.to), Array(repeating: ["codex"], count: drafts.count))
+    }
+
+    @MainActor
     func testAnIntentionalHandleRequiresConfirmationOfTheCurrentAudience() throws {
         let vm = try chat()
         defer { vm.close() }
