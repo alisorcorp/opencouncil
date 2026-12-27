@@ -253,5 +253,10 @@ struct CouncilWelcome: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            WelcomeBackground()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }

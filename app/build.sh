@@ -84,7 +84,14 @@ case "${1:-build}" in
       rm -rf "$DEST"
     fi
     ditto "$BUILT" "$DEST"
+    # ditto preserves the build directory's timestamp, which can predate a new icon.
+    touch -c "$DEST"
     codesign --verify --strict "$DEST" || { echo "install: the installed copy does not verify" >&2; exit 1; }
+    # Refresh only the installed app. Keep temporary staging copies out of Launch Services.
+    LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    if [ -x "$LSREGISTER" ] && { [ "$DEST_DIR" -ef /Applications ] || [ "$DEST_DIR" -ef "$HOME/Applications" ]; }; then
+      "$LSREGISTER" -f "$DEST" || echo "install: macOS could not refresh Council’s icon" >&2
+    fi
     echo "installed $DEST"
     codesign -dv "$DEST" 2>&1 | grep -E 'Authority=Apple Development|TeamIdentifier' ;;
   snapshot)
