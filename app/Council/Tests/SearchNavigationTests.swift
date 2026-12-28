@@ -20,10 +20,13 @@ final class SearchNavigationTests: XCTestCase {
         }
     }
 
-    private func visible(_ text: String, in host: NSView) -> Bool {
+    private func visible(_ text: String, in host: NSView, nearTop: Bool = false) -> Bool {
+        let viewport = nearTop
+            ? host.bounds.divided(atDistance: 120, from: host.isFlipped ? .minYEdge : .maxYEdge).slice
+            : host.bounds
         func showsTarget(_ view: NSView) -> Bool {
             if let field = view as? NSTextInteractionView, field.model.hasText,
-               field.convert(field.bounds, to: host).intersects(host.bounds) {
+               field.convert(field.bounds, to: host).intersects(viewport) {
                 let model = field.model
                 return model.text(in: .init(start: model.startPosition, end: model.endPosition)).contains(text)
             }
@@ -75,6 +78,59 @@ final class SearchNavigationTests: XCTestCase {
         XCTAssertEqual(changed.messages.last?.text, "different")
         XCTAssertNil(changed.pendingJump)
         XCTAssertNil(changed.pendingSearch)
+    }
+
+    func testTimelineReachesUnmeasuredMessagesBeforeManualScrolling() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bus = Bus(directory: try makeChat(root, title: "Timeline"))
+        let paragraph = "The first paragraph should wrap across multiple lines of the display. "
+        // Interleave short questions, collapsed greetings, notes and long replies
+        // so the rows at the bottom are a poor estimate of the rest of the chat.
+        var greetings = Set<ChatAnchor>()
+        for i in 0..<87 {
+            let ts = i < 70 ? "2026-02-21T12:00:00" : "2026-02-22T15:02:00"
+            let sender = i.isMultiple(of: 2) ? "left" : "right"
+            var message = Message(id: Int64(i + 1), ts: ts, sender: sender, text: "")
+            if i % 14 == 2 {
+                message.sender = "user"
+                message.text = "Question number \(i), what is the plan?"
+            } else if i < 2 || (3...5).contains(i % 14) {
+                message.text = "Connection number \(i). Ready to start."
+                greetings.insert(ChatAnchor(index: i, message: message))
+            } else if [7, 10].contains(i % 14) {
+                message.sender = "system"
+                message.kind = Message.kindNote
+                message.text = "\(sender) had nothing to add"
+            } else {
+                message.text = "Reply number \(i). " + String(repeating: paragraph, count: 4 + i * 13 % 30)
+            }
+            try bus.appendRaw(message)
+        }
+        try SessionAppState.update(in: bus.directory) { $0.greetings = greetings }
+        let vm = SessionViewModel(summary: try XCTUnwrap(SessionStore.chatSummary(directory: bus.directory)))
+        let host = NSHostingView(rootView: ConversationTranscript(vm: vm))
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 1544, height: 911),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close(); vm.close() }
+        vm.open()
+        try await settle { visible("Question number 86,", in: host) }
+        guard vm.messages.count == 87 else { return XCTFail("The transcript did not load") }
+        XCTAssertTrue(visible("Question number 86,", in: host))
+        XCTAssertFalse(vm.showConnectionMessages)
+
+        // Validate the rendered destination. A consumed request and a highlighted
+        // timeline tick can both look right while the transcript stays at the end.
+        for index in [58, 60, 60, 58, 28] {
+            let target = String(vm.messages[index].text.prefix(28))
+            vm.jump(to: index)
+            try await settle { vm.pendingJump == nil && visible(target, in: host, nearTop: true) }
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertTrue(visible(target, in: host, nearTop: true), "Jump to message \(index)")
+        }
     }
 
     /// Exercise the real field editor and require the matched message to land

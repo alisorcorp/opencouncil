@@ -41,18 +41,15 @@ struct ConversationTranscript: View {
         // at the same time makes SwiftUI cycle between positions as the stack settles.
         let trackRows = readingHistory && vm.pendingJump == nil && highlightedRow == nil
         return ScrollView {
-            // One list owns the scroll geometry. A separately measured tail
-            // could resize the lazy prefix as its last rows were appearing,
-            // making the same rows enter and leave layout indefinitely.
+            // Keep the lazy stack directly inside the scroll view. Framing or padding
+            // the stack can clamp a jump to the initial height estimate until the
+            // reader scrolls. Constrain the rows and footer to the reading width instead.
             LazyVStack(alignment: .leading, spacing: 0) {
                 ConversationRows(vm: vm, highlightedRow: highlightedRow, topTick: trackRows ? $topTick : nil)
                 DiscussionFooter(vm: vm)
+                    .councilReadingWidth()
+                    .padding(.bottom, 12)
             }
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
-            .padding(.leading, 42)
-            .padding(.trailing, 18)
-            .padding(.bottom, 12)
         }
         // Lazy rows above the fold have estimated heights. Anchor the edge itself so the newest
         // post stays visible as those estimates settle and the activity line changes height.
@@ -74,7 +71,9 @@ struct ConversationTranscript: View {
             followingResize = nil
             topTick = vm.conversation.rows[row].momentIndex
             highlightedRow = row
-            position.scrollTo(id: row, anchor: .top)
+            // Give each selection its own position. Reusing the previous target
+            // can swallow the next jump after selecting the same tick twice.
+            position = ScrollPosition(id: row, anchor: .top)
         }
         .task(id: highlightedRow) {
             guard highlightedRow != nil else { return }
@@ -167,6 +166,7 @@ struct ConversationRows: View {
                             .padding(.horizontal, -6)
                     }
                 }
+                .councilReadingWidth()
         }
     }
 }
