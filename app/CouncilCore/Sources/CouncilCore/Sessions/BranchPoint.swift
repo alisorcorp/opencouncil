@@ -45,8 +45,11 @@ public struct BranchPoint: Identifiable, Sendable {
                        now: Date = Date()) throws -> URL {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw BranchError.emptyTitle }
-        let parent = source.directory
-        guard parent.deletingLastPathComponent().standardizedFileURL.path == paths.chats.standardizedFileURL.path
+        // Directory enumeration can resolve a workspace link that the configured path retains.
+        // Accept either route to the same chat, but reject a redirected session folder.
+        let chats = paths.chats.resolvingSymlinksInPath()
+        let parent = source.directory.resolvingSymlinksInPath()
+        guard parent.deletingLastPathComponent().path == chats.path, parent.lastPathComponent == source.id
         else { throw BranchError.sourceChanged }
         var config = try ChatConfig.load(from: parent)
         guard MessageTime.parse(config.created) == source.created else { throw BranchError.sourceChanged }
@@ -61,7 +64,7 @@ public struct BranchPoint: Identifiable, Sendable {
             config.order.append(contentsOf: names)
         }
         let origin = try BranchOrigin(directory: parent, config: config, messageCount: messageCount)
-        let history = try verifiedHistory()
+        let history = try verifiedHistory(in: parent)
         let state = SessionAppState.load(from: parent)
         config.title = title
         config.created = MessageTime.format(now)
@@ -71,8 +74,8 @@ public struct BranchPoint: Identifiable, Sendable {
         for name in config.members.keys { config.members[name]?.agent = nil }
 
         let name = ChatSessionFactory.stamp(now) + "_" + ChatSessionFactory.slugify(title, 24)
-        let destination = paths.chats.appendingPathComponent(name, isDirectory: true)
-        let staging = paths.chats.appendingPathComponent(".branch-\(UUID().uuidString)", isDirectory: true)
+        let destination = chats.appendingPathComponent(name, isDirectory: true)
+        let staging = chats.appendingPathComponent(".branch-\(UUID().uuidString)", isDirectory: true)
         let fm = FileManager.default
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
@@ -112,8 +115,8 @@ public struct BranchPoint: Identifiable, Sendable {
     /// Use the same complete-line/repair rules as the live tail. Verify each visible record, then
     /// copy the original bytes so optional CLI fields, formatting and duplicate IDs survive exactly.
     /// New appends beyond the chosen row, including a partial last line, do not invalidate the choice.
-    private func verifiedHistory() throws -> Data {
-        let data = try Data(contentsOf: Bus(directory: source.directory).logURL)
+    private func verifiedHistory(in parent: URL) throws -> Data {
+        let data = try Data(contentsOf: Bus(directory: parent).logURL)
         var start = data.startIndex
         var index = prefix.startIndex
         while let end = data[start...].firstIndex(of: 0x0A) {

@@ -25,6 +25,9 @@ struct ActivityLine: View {
             case .prompted:
                 return Item(id: agent.name, label: agent.label, detail: "reading the prompt",
                             color: Palette.member(i), slow: false)
+            case .blocked, .blockedBeforeStart:
+                return Item(id: agent.name, label: agent.label, detail: "waiting for you",
+                            color: Palette.amber, slow: false)
             default:
                 return vm.hasDeliveryInFlight(for: agent.name)
                     ? Item(id: agent.name, label: agent.label, detail: "queued", color: Palette.member(i), slow: false)

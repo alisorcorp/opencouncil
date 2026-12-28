@@ -28,6 +28,7 @@ final class AppEnvironment {
     var visibleSessionID: String?
 
     static let rootDefaultsKey = "councilRoot"
+    static let geminiYOLOKey = "geminiYOLO"
     /// Every CLI the app looks for, derived from the backends themselves so that adding one cannot leave this
     /// list — or the Environment window that reads it — behind. `council` is not a backend but is what the
     /// members' hooks run, so a missing one is worth seeing here too.

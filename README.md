@@ -138,6 +138,11 @@ when you resume a chat. If the CLI can't confirm the plan, model or effort, the 
 before receiving your prompt. Use `agy login --status` to check the login and `agy usage` to
 check your quota. You don't need an API key.
 
+**Gemini YOLO** is off by default. Open **••• → Gemini permissions…** in a Gemini chat
+or **Council → Environment…** to change it on this Mac. Enabling it lets Gemini run commands
+and change files without asking. The setting applies the next time Gemini starts in a new or
+resumed chat. Read-only reviewers and verdicts are excluded. The setting stays out of saved chats.
+
 ## Your first chat
 
 Council starts in dark mode. The button at the bottom of the sidebar cycles through System,
@@ -217,11 +222,15 @@ Members get file and shell tools in the folder you chose. Check each member’s 
 | DeepSeek | `workspace-write` | DSH asks for approval when needed. Web search uses the connected MCP server. |
 | Gemini Neon | Antigravity CLI defaults | Antigravity handles tools and sends approval requests to the member's terminal. |
 
-Council posts the final answers from DeepSeek and Gemini on their behalf. If either asks to run
-a tool, open its terminal to see the request. Press **Y** to allow once or **N** to deny.
+When a member needs approval, the sidebar shows “needs attention.” Open the member’s
+terminal to read the full request. The round waits for an answer. You can mute that
+member to continue without it.
 
-When a member does stop to ask, it shows as "needs attention" in the sidebar with a card naming what it wants,
-and it waits. Click through to its terminal and answer there. The app never answers these for you.
+Council posts the final answers from DeepSeek and Gemini on their behalf. In either
+terminal, press **Y** to allow once or **N** to deny. When Gemini offers a labeled
+**Always allow** option, check its scope before pressing **Shift+A**. If several
+scopes are listed, press the number of the one you want after **Shift+A**.
+Antigravity controls how long a grant lasts. It may apply beyond this chat.
 
 The Claude and Codex CLIs support flags that
 disable approval prompts. The optional pi backend has no permission gate. A pi member with tools

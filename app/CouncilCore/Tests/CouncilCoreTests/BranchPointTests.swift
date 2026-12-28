@@ -212,6 +212,37 @@ final class BranchPointTests: XCTestCase {
         XCTAssertEqual(try ChatConfig.load(from: child).order, choice.source.memberOrder)
     }
 
+    func testBranchFromLastMessageThroughLinkedWorkspaceAddsMember() throws {
+        try roster.write(to: paths.configFile, atomically: true, encoding: .utf8)
+        let home = try Fixtures.tempDir("branch-link")
+        defer { try? fm.removeItem(at: home) }
+        let link = home.appendingPathComponent("workspace")
+        try fm.createSymbolicLink(at: link, withDestinationURL: paths.root)
+        let linked = CouncilPaths(root: link)
+
+        // The sidebar can return a physical directory even when the configured root is a link.
+        let history = try bus.readAll()
+        let choice = try point(at: history.count - 1)
+        let child = try choice.create(title: "More eyes", in: linked, adding: ["gemini"], now: now)
+        XCTAssertEqual(try Bus(directory: child).readAll(), history)
+        XCTAssertEqual(try ChatConfig.load(from: child).order, choice.source.memberOrder + ["gemini"])
+        let sessions = SessionStore(paths: linked).scanSidebar().sessions
+        let origin = try XCTUnwrap(BranchOrigin.load(from: child))
+        XCTAssertEqual(origin.parent(in: sessions)?.id, choice.source.id)
+        XCTAssertTrue(sessions.contains { $0.id == child.lastPathComponent })
+    }
+
+    func testBranchRejectsSourceRedirectedOutsideChats() throws {
+        let choice = try point(at: 0)
+        let moved = paths.root.appendingPathComponent(parent.lastPathComponent)
+        try fm.moveItem(at: parent, to: moved)
+        try fm.createSymbolicLink(at: parent, withDestinationURL: moved)
+        XCTAssertThrowsError(try choice.create(title: "Wrong folder", in: paths, now: now)) {
+            XCTAssertEqual($0 as? BranchPoint.BranchError, .sourceChanged)
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: paths.chats.path), [parent.lastPathComponent])
+    }
+
     func testOpeningContextAlwaysStopsAtTheSelectedMessage() throws {
         try Data().write(to: bus.logURL)
         try bus.appendRaw(Message(id: 1, ts: "", sender: "user", text: "Remember the orchid."))

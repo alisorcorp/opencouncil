@@ -1,5 +1,12 @@
 import SwiftUI
 
+enum ReadingColumn {
+    static let width: CGFloat = 760
+    static let leading: CGFloat = 42
+    static let trailing: CGFloat = 18
+    static let fullWidth = leading + width + trailing
+}
+
 extension View {
     /// A fine highlight across the top edge keeps the layers distinct at low contrast.
     func councilEdge(radius: CGFloat = 10) -> some View {
@@ -16,8 +23,8 @@ extension View {
     }
 
     func councilReadingWidth() -> some View {
-        frame(maxWidth: 760).frame(maxWidth: .infinity)
-            .padding(.leading, 42).padding(.trailing, 18)
+        frame(maxWidth: ReadingColumn.width).frame(maxWidth: .infinity)
+            .padding(.leading, ReadingColumn.leading).padding(.trailing, ReadingColumn.trailing)
     }
 }
 

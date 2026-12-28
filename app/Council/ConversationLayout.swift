@@ -34,6 +34,8 @@ struct ConversationLayout: Sendable {
 
     static let continuationWindow: TimeInterval = 5 * 60
 
+    /// Stable across appends. A full log replay can reuse positions for different messages.
+    let generation = UUID()
     private(set) var rows: [Row] = []
     private(set) var moments: [Moment] = []
     private(set) var messageRows: [Int] = []

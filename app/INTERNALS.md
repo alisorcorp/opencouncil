@@ -22,9 +22,12 @@ short histories directly. For long histories or messages with terminal control c
 it asks members to read the fixed file. This keeps a late member's opening context separate
 from replies already in flight, including during an independent question.
 
-The transcript and its summary share one lazy vertical stack. Each log row has a stable container,
-including hidden notes. Textual measures prose on the first pass. Keeping a separately measured tail
-or inserting empty text before parsing can make SwiftUI recycle rows repeatedly during a scroll.
+The transcript, summary and discussion controls share one flipped AppKit scroll document.
+TranscriptList hosts SwiftUI rows near the viewport. Distant rows get estimates for the scrollbar.
+Before showing a row, it measures the rendered text and preserves the top row and offset, or the
+bottom edge when following replies. Timeline and search jumps start at the requested row directly.
+A full log replay changes the layout generation so old measurements and selections cannot be
+reused for different messages at the same positions.
 
 ```bash
 app/build.sh                  # generate the Xcode project from app/project.yml and build Debug
@@ -76,12 +79,18 @@ Some members need extra setup.
   The adapter checks the Google AI Pro tier, selects `gemini-4-neon-xhigh` and checks both the
   model and thought level before publishing `SessionStart`. Resume can reset the thought level,
   so it repeats the checks on every connection. Older pi sessions keep the route in their saved config.
+  The chat runtime reads the local Gemini YOLO preference at launch. The planner overwrites
+  `COUNCIL_AGY_PERMISSIONS` for each process. Only `yolo` adds the native
+  `--dangerously-skip-permissions` flag. Reviewers always receive `review`.
 - **Kimi Code** remains available for saved chats. It takes hooks only from the config file in its data directory, so each member gets a
   `KIMI_CODE_HOME` of its own under the chat: the user's config regenerated with council's hooks, credentials
   symlinked rather than copied, and the working folder's trust written in advance.
 
 For both ACP members, `app/Resources/acp-council.mjs` reads each prompt as a JSON string framed
-by a record separator and a newline. Only a separate Y or N keystroke answers a permission request.
+by a record separator and a newline. Only a separate keystroke answers a permission request.
+Y allows once and N denies. In Gemini's asking mode, Shift+A selects a labeled
+`allow_always` option. If there are several, the user must then choose a number.
+The adapter returns the exact option ID for that label. Antigravity manages persistence.
 The adapter feeds the final reply to `council post` on stdin. An optional reaction can return
 `[NO_REPLY]` to stay silent. Fake mode bypasses the adapter.
 
@@ -129,7 +138,8 @@ All members still share the log.
 
 An independent question uses the same bus record. The runtime matches the exact appended message
 and queues a frozen copy of recent context for each recipient, even one still answering a previous
-question. No automatic reactions or peer pings run for these replies. **Discuss** consumes the
+question or waiting for permission. A dialog pauses delivery. Muting, failure or exit releases
+the wait. No automatic reactions or peer pings run for these replies. **Discuss** consumes the
 saved offer before queuing the comparison. A new user question supersedes it. Reopening a chat
 can restore the offer but never resends the question or starts a comparison.
 

@@ -90,6 +90,16 @@ struct ComposerTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        if let editor = scroll.documentView as? ComposerNSTextView, editor.isEditable != context.environment.isEnabled {
+            editor.isEditable = context.environment.isEnabled
+            editor.isSelectable = editor.isEditable
+            if editor.isEditable {
+                editor.wantsInitialFocus = true
+                editor.requestInitialFocus()
+            } else if editor.window?.firstResponder === editor {
+                editor.window?.makeFirstResponder(nil)
+            }
+        }
         let focus = context.coordinator.parent.focusRequest != focusRequest
         context.coordinator.parent = self
         context.coordinator.applyDraft()
@@ -139,7 +149,7 @@ struct ComposerTextView: NSViewRepresentable {
 
         /// Puts the caret back in the composer (after a mention was picked with the mouse, say).
         func focus() {
-            guard let textView else { return }
+            guard let textView, textView.isEditable else { return }
             textView.window?.makeFirstResponder(textView)
         }
 
@@ -289,9 +299,13 @@ final class ComposerNSTextView: NSTextView {
     // turn before the editor reaches a window. Focus it once it is attached.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        requestInitialFocus()
+    }
+
+    func requestInitialFocus() {
         guard wantsInitialFocus, let window else { return }
         DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, self.window === window, self.wantsInitialFocus else { return }
+            guard let self, let window, self.window === window, self.isEditable, self.wantsInitialFocus else { return }
             self.wantsInitialFocus = false
             // An explicit ⌘F while the chat is opening takes precedence.
             guard (window.firstResponder as? NSTextView)?.isFieldEditor != true else { return }

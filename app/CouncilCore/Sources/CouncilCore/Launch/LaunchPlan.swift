@@ -109,6 +109,8 @@ public struct LaunchContext: Sendable {
     public var claudeSettingsFile: URL?
     /// Skip automatic MCP configuration while keeping the usual Claude settings and hooks.
     public var leanClaude = false
+    /// A local chat launch preference. Saved conversations cannot grant permission.
+    public var geminiYOLO = false
     /// pi: the bundled extension that reports events.
     public var piExtension: URL?
     /// kimi: the member's own `KIMI_CODE_HOME` (see `HookConfig.writeKimiHome`). kimi reads hooks only from
@@ -312,6 +314,7 @@ public enum LaunchPlanner {
                     guard let url = context.tools.agyBridge else { throw LaunchError.missingAntigravityBridge }
                     bridge = url
                     provider = member.provider ?? "google-ai-pro"
+                    env["COUNCIL_AGY_PERMISSIONS"] = reviewing ? "review" : (context.geminiYOLO ? "yolo" : "ask")
                     // Use the signed-in personal plan even when the shell exports SDK credentials.
                     for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS",
                                 "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"] {

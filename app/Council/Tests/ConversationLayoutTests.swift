@@ -145,6 +145,22 @@ final class ConversationLayoutTests: XCTestCase {
         vm.jump(to: 75)
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(shows(lastLine, in: host))
+
+        // A replacement can share all the old positions, including the visible row.
+        // It can also be shorter than the current scroll destination.
+        let updated = "A different ending."
+        let replacement = try String(contentsOf: bus.logURL, encoding: .utf8)
+            .replacingOccurrences(of: lastLine, with: updated)
+        try replacement.write(to: bus.logURL, atomically: true, encoding: .utf8)
+        for _ in 0..<150 where !shows(updated, in: host) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(shows(updated, in: host))
+        XCTAssertFalse(shows(lastLine, in: host))
+        let firstReply = try XCTUnwrap(replacement.split(separator: "\n").dropFirst(5).first)
+        try (String(firstReply) + "\n").write(to: bus.logURL, atomically: true, encoding: .utf8)
+        for _ in 0..<150 where !shows("Reply 5.", in: host) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(vm.messages.count, 1)
+        XCTAssertTrue(shows("Reply 5.", in: host))
+        XCTAssertFalse(shows(updated, in: host))
     }
 
     @MainActor

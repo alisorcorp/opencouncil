@@ -123,6 +123,10 @@ public enum Briefing {
             Use your tools when needed. Use \(backend.webSearchTool) for web searches and cite sources.
             If asked to wrap up, give your conclusion without mentions.
             """
+            if backend == .agy {
+                text += "\nWhen inspecting a project, locate unfamiliar files by name or symbol before reading them. " +
+                    "If a path is missing, search the file list before trying another path."
+            }
             if !rule.isEmpty { text += "\n" + rule }
             if let branch {
                 text += branch.guidance(in: resumeDirectory)

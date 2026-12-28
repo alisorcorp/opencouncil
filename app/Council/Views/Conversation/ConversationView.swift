@@ -8,6 +8,7 @@ struct ConversationView: View {
     var body: some View {
         VStack(spacing: 0) {
             ChatHeader(vm: vm)
+                .disabled(vm.detailMode != .conversation)
             if let error = vm.loadError {
                 EmptyState(title: "Couldn’t read this chat", detail: error)
             } else {
@@ -16,8 +17,12 @@ struct ConversationView: View {
                         .padding(.horizontal, 20).padding(.bottom, 8)
                 }
                 if !vm.sessionProblems.isEmpty || !vm.attention.isEmpty {
-                    ScrollView { MemberCards(vm: vm) }
-                        .frame(maxHeight: 154)
+                    ViewThatFits(in: .vertical) {
+                        MemberCards(vm: vm).fixedSize(horizontal: false, vertical: true)
+                        ScrollView { MemberCards(vm: vm) }
+                    }
+                    .frame(maxHeight: 154)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 GeometryReader { geometry in
                     let width = geometry.size.width
@@ -96,6 +101,7 @@ struct ConversationView: View {
                 .councilReadingWidth()
             ComposerView(vm: vm)
                 .id(vm.summary.id)
+                .disabled(vm.detailMode != .conversation)
                 .councilReadingWidth()
         }
     }
@@ -105,6 +111,7 @@ struct ConversationView: View {
 /// available even with the sidebar hidden.
 private struct ChatHeader: View {
     let vm: SessionViewModel
+    @Environment(\.openWindow) private var openWindow
     @Environment(SessionsModel.self) private var sessions: SessionsModel?
 
     var body: some View {
@@ -212,6 +219,9 @@ private struct ChatHeader: View {
                 get: { vm.showConnectionMessages }, set: { vm.showConnectionMessages = $0 }
             ))
             Divider()
+            if vm.config?.members.values.contains(where: { $0.terminalBackend == .agy }) == true {
+                Button("Gemini permissions…") { openWindow(id: "environment") }
+            }
             if vm.config?.canChooseLeanClaude == true {
                 Toggle("Lean Claude launch (skip personal MCP servers)", isOn: Binding(
                     get: { vm.leanClaude }, set: { vm.leanClaude = $0 }

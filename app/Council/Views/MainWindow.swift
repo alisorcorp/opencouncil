@@ -193,13 +193,26 @@ struct DetailView: View {
 
     var body: some View {
         if let vm = current {
-            switch vm.detailMode {
-            case .terminal(let member):
-                TerminalPane(vm: vm, member: member)
-            case .conversation:
-                switch vm.summary.kind {
-                case .chat: ConversationView(vm: vm).id(vm.summary.id)
-                case .verdict: VerdictView(vm: vm).id(vm.summary.id)
+            switch vm.summary.kind {
+            case .chat:
+                // Replacing the lazy transcript while permission cards resize it can leave
+                // the bottom viewport empty. Keep its layout and reading position alive.
+                let inChat = vm.detailMode == .conversation
+                ConversationView(vm: vm)
+                    .id(vm.summary.id)
+                    .allowsHitTesting(inChat)
+                    .accessibilityHidden(!inChat)
+                    .overlay {
+                        if case .terminal(let member) = vm.detailMode {
+                            TerminalPane(vm: vm, member: member)
+                                .background(LinearGradient(colors: [Palette.deskTop, Palette.deskBase],
+                                                           startPoint: .topLeading, endPoint: .bottomTrailing))
+                        }
+                    }
+            case .verdict:
+                switch vm.detailMode {
+                case .terminal(let member): TerminalPane(vm: vm, member: member)
+                case .conversation: VerdictView(vm: vm).id(vm.summary.id)
                 }
             }
         } else {

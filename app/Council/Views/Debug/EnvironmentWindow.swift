@@ -16,6 +16,8 @@ struct EnvironmentDetails: View {
     let loginShell: Bool
     let tools: [String: URL?]
     let members: [CouncilConfig.Member]
+    @AppStorage(AppEnvironment.geminiYOLOKey) private var geminiYOLO = false
+    @State private var confirmYOLO = false
 
     var body: some View {
         ScrollView {
@@ -25,6 +27,26 @@ struct EnvironmentDetails: View {
                 SheetGroup {
                     value("Council folder", root)
                     value("PATH source", loginShell ? "Login shell" : "Fallback")
+                }
+                SheetGroup(title: "Chat permissions") {
+                    Toggle(isOn: Binding(get: { geminiYOLO }, set: { enabled in
+                        if enabled { confirmYOLO = true } else { geminiYOLO = false }
+                    })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Gemini YOLO")
+                            Text("Let Gemini run tools without asking on this Mac. Changes apply the next time Gemini starts. Read-only reviewers and verdicts are excluded.")
+                                .font(Typography.callout).foregroundStyle(SheetStyle.detail)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .toggleStyle(SheetToggleStyle())
+                }
+                .alert("Enable Gemini YOLO on this Mac?", isPresented: $confirmYOLO) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Enable YOLO", role: .destructive) { geminiYOLO = true }
+                } message: {
+                    Text("Gemini will be able to run commands and change files without approval in new and resumed chats. Only enable this for work you trust.")
                 }
                 SheetGroup(title: "Tools") {
                     ForEach(AppEnvironment.tools, id: \.self) { tool in

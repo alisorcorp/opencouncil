@@ -1,6 +1,8 @@
 import XCTest
+import SwiftUI
 import CouncilCore
 @testable import Council
+@testable import Textual
 
 /// A local shell stands in for the terminal. Tests write the same two files as a member, with no
 /// CLI, account, network connection, or model needed.
@@ -23,9 +25,11 @@ final class SessionRuntimeTests: XCTestCase {
     }
 
     private func hook(_ name: String, in dir: URL, id: String = "current", member: String = "c",
-                      backend: String = "codex") throws {
+                      backend: String = "codex", notification: String? = nil) throws {
+        var payload: [String: JSONValue] = ["session_id": .string(id)]
+        if let notification { payload["notification_type"] = .string(notification) }
         let event = RawEvent(ts: MessageTime.format(Date()), member: member, backend: backend,
-                             hook: name, payload: .object(["session_id": .string(id)]))
+                             hook: name, payload: .object(payload))
         let url = dir.appendingPathComponent(EventTail.fileName)
         if !FileManager.default.fileExists(atPath: url.path) { try Data().write(to: url) }
         let file = try FileHandle(forWritingTo: url)
@@ -37,7 +41,8 @@ final class SessionRuntimeTests: XCTestCase {
     @MainActor
     private func waitUntil(file: StaticString = #filePath, line: UInt = #line,
                            _ condition: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        // Leave room for the four-second coalescing window and the following router tick.
+        let deadline = ContinuousClock.now + .seconds(8)
         while !condition() {
             guard ContinuousClock.now < deadline else {
                 XCTFail("Timed out waiting for the runtime", file: file, line: line)
@@ -45,6 +50,106 @@ final class SessionRuntimeTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    @MainActor
+    func testTerminalRoundTripKeepsTheLiveTranscriptAndDraft() async throws {
+        let fixture = try chat()
+        let dir = fixture.directory
+        let bus = Bus(directory: dir)
+        let ts = MessageTime.format(Date())
+        let paragraph = "A **long** reply that wraps across several lines. "
+        for i in 0..<87 {
+            try bus.appendRaw(Message(id: Int64(i), ts: ts, sender: "c",
+                                      text: "Reply #\(i). " + String(repeating: paragraph, count: 2 + i * 13 % 50)))
+        }
+        try bus.appendRaw(Message(id: 87, ts: ts, sender: "user", text: "Where is the station?"))
+        var greetings = Set<ChatAnchor>()
+        for i in 88..<92 {
+            let greeting = Message(id: Int64(i), ts: ts, sender: "c", text: "Ready")
+            try bus.appendRaw(greeting)
+            greetings.insert(ChatAnchor(index: i, message: greeting))
+        }
+        try SessionAppState.update(in: dir) { $0.greetings = greetings }
+        let live = LiveSessions(launchEnvironment: environment)
+        let vm = SessionViewModel(summary: try XCTUnwrap(SessionStore.chatSummary(directory: dir)), live: live)
+        vm.open()
+        let host = NSHostingView(rootView: DetailView(current: vm))
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 940, height: 680),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close(); vm.close(); live.stopAll() }
+
+        func visibleFields(_ view: NSView) -> [NSTextInteractionView] {
+            if let field = view as? NSTextInteractionView, field.model.hasText,
+               field.convert(field.bounds, to: host).intersects(host.bounds), !field.visibleRect.isEmpty {
+                return [field]
+            }
+            return view.subviews.flatMap { visibleFields($0) }
+        }
+        func contents(_ field: NSTextInteractionView) -> String {
+            let model = field.model
+            return model.text(in: .init(start: model.startPosition, end: model.endPosition))
+        }
+        func visibleText() -> [String] { visibleFields(host).map { contents($0) } }
+        func targetY() -> CGFloat? {
+            visibleFields(host).first { contents($0).hasPrefix("Reply #35.") }.map { $0.convert($0.bounds, to: host).minY }
+        }
+        vm.startMembers()
+        let rt = try XCTUnwrap(vm.runtime)
+        try hook("SessionStart", in: dir)
+        try await waitUntil { rt.hasDeliveryInFlight(for: "c") }
+        try hook("UserPromptSubmit", in: dir)
+        vm.draft = "Unsent draft"
+        try await waitUntil { visibleText().contains("Where is the station?") }
+        for i in 0..<4 {
+            vm.toggleTerminal(for: "c")
+            try await waitUntil { window.firstResponder === vm.terminalHost(for: "c") }
+            let blocked = i.isMultiple(of: 2)
+            if blocked {
+                try hook("PermissionRequest", in: dir, backend: "agy")
+            } else {
+                try hook("Notification", in: dir, backend: "agy", notification: "elicitation_complete")
+            }
+            try await waitUntil { rt.state(of: "c").needsAttention == blocked }
+            vm.detailMode = .conversation
+            try await waitUntil { window.firstResponder is ComposerNSTextView }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertTrue(visibleText().contains("Where is the station?"))
+        }
+        try rt.post("Connected", as: "c")
+        try hook("Stop", in: dir)
+        try await waitUntil { !rt.hasDeliveryInFlight(for: "c") && vm.messages.last?.text == "Connected" }
+        vm.toggleTerminal(for: "c")
+        try await waitUntil { window.firstResponder === vm.terminalHost(for: "c") }
+        try rt.post("Take the train.", as: "c")
+        try await waitUntil { vm.messages.last?.text == "Take the train." }
+        vm.detailMode = .conversation
+        try await waitUntil { visibleText().contains("Take the train.") }
+        vm.jump(to: 35)
+        try await Task.sleep(for: .milliseconds(350))
+        let reading = try XCTUnwrap(targetY())
+        vm.toggleTerminal(for: "c")
+        try await waitUntil { window.firstResponder === vm.terminalHost(for: "c") }
+        try rt.post("The station is north.", as: "c")
+        try await waitUntil { vm.messages.last?.text == "The station is north." }
+        XCTAssertFalse(vm.isGreeting(vm.messages.count - 1))
+        vm.detailMode = .conversation
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(try XCTUnwrap(targetY()), reading, accuracy: 2)
+        XCTAssertEqual(vm.draft, "Unsent draft")
+
+        vm.jump(to: vm.messages.count - 1)
+        try await waitUntil { visibleText().contains("The station is north.") }
+        vm.toggleTerminal(for: "c")
+        try await waitUntil { window.firstResponder === vm.terminalHost(for: "c") }
+        try rt.post("Which platform?")
+        try await waitUntil { vm.messages.last?.text == "Which platform?" }
+        vm.detailMode = .conversation
+        try await waitUntil { visibleText().contains("Which platform?") }
+        XCTAssertEqual(vm.draft, "Unsent draft")
     }
 
     @MainActor
@@ -91,21 +196,141 @@ final class SessionRuntimeTests: XCTestCase {
             XCTAssertFalse(greeting.contains("transcript.md"))
             XCTAssertFalse(greeting.contains("My private answer"))
             XCTAssertEqual(greeting.contains("Council posts your final answer automatically"), name == "gemini")
-            func finish(_ text: String) throws {
+            func finish(_ text: String, approval: Bool = false) async throws {
                 try hook("UserPromptSubmit", in: dir, id: name, member: name, backend: backend)
+                if approval {
+                    try hook("PermissionRequest", in: dir, member: name, backend: backend)
+                    try await waitUntil { rt.state(of: name).needsAttention }
+                    XCTAssertEqual(rt.independentRound?.waiting, [name])
+                    try hook("Notification", in: dir, member: name, backend: backend, notification: "elicitation_complete")
+                }
                 try rt.post(text, as: name)
                 try hook("Stop", in: dir, id: name, member: name, backend: backend)
             }
-            try finish("Ready")
+            try await finish("Ready")
             try await waitUntil { ledger.open().contains { $0.member == name && $0.id.hasPrefix("independent-") } }
             let question = try XCTUnwrap(ledger.open().first { $0.member == name }?.text)
             XCTAssertTrue(question.contains("Which route?"))
             XCTAssertFalse(question.contains("My private answer"))
-            try finish("My private answer from \(name)")
+            try await finish("My private answer from \(name)", approval: name == "gemini")
             try await waitUntil { rt.independentRound?.waiting.contains(name) == false }
         }
         XCTAssertEqual(rt.independentRound?.replies.count, 2)
         XCTAssertEqual(try bus.readAll().count, 3)
+    }
+
+    @MainActor
+    func testReactionPassWaitsThroughRepeatedPermissionsForAnOpenDelivery() async throws {
+        let fixture = try chat()
+        let dir = fixture.directory
+        var config = fixture.config
+        for name in ["peer", "gemini"] {
+            config.members[name] = .init(name: name, backend: "codex", chatArgs: ["-c", "exec /bin/cat >/dev/null"])
+            config.order.append(name)
+        }
+        let rt = SessionRuntime(id: fixture.id, directory: dir, config: config)
+        let ledger = DeliveryLedger(directory: dir)
+        rt.start(environment: environment)
+        defer { rt.stop() }
+        for name in config.order {
+            try hook("SessionStart", in: dir, member: name)
+            try await waitUntil { rt.hasDeliveryInFlight(for: name) }
+            try hook("UserPromptSubmit", in: dir, member: name)
+            try rt.post("Connected", as: name)
+            try hook("Stop", in: dir, member: name)
+            try await waitUntil { !rt.hasDeliveryInFlight(for: name) }
+        }
+        try rt.post("Which platform?")
+        try await waitUntil { ledger.open().count == 3 }
+        for name in config.order { try hook("UserPromptSubmit", in: dir, member: name) }
+        for _ in 0..<2 {
+            try hook("PermissionRequest", in: dir, member: "gemini", backend: "agy")
+            try await waitUntil { rt.state(of: "gemini").needsAttention }
+            try hook("Notification", in: dir, member: "gemini", backend: "agy", notification: "elicitation_complete")
+            try await waitUntil { !rt.state(of: "gemini").needsAttention }
+        }
+        for name in ["c", "peer"] {
+            try rt.post("Platform 1", as: name)
+            try hook("Stop", in: dir, member: name)
+        }
+        try await waitUntil { rt.state(of: "c") == .ready && rt.state(of: "peer") == .ready }
+        // Force a routing pass while only the approved member is still answering.
+        try Bus(directory: dir).append(sender: "system", text: "checkpoint", kind: Message.kindNote, members: config.order)
+        try await waitUntil { rt.messages.last?.text == "checkpoint" }
+        XCTAssertEqual(ledger.open().map(\.member), ["gemini"])
+        try rt.post("Platform 9", as: "gemini")
+        try hook("Stop", in: dir, member: "gemini", backend: "agy")
+        try await waitUntil { ledger.open().count == 3 }
+        for turn in ledger.open() where turn.member != "gemini" {
+            XCTAssertTrue(turn.text?.contains("Platform 9") == true)
+        }
+    }
+
+    @MainActor
+    func testIndependentQuestionQueuesBehindApprovalsBeforeAndDuringBriefing() async throws {
+        let fixture = try chat()
+        let dir = fixture.directory
+        var config = fixture.config
+        for name in ["waiting", "starting"] {
+            config.members[name] = .init(name: name, backend: "codex", chatArgs: ["-c", "exec /bin/cat >/dev/null"])
+            config.order.append(name)
+        }
+        try JSONEncoder().encode(config).write(to: dir.appendingPathComponent("config.json"))
+        let live = LiveSessions(launchEnvironment: environment)
+        let vm = SessionViewModel(summary: try XCTUnwrap(SessionStore.chatSummary(directory: dir)), live: live)
+        vm.open()
+        vm.startMembers()
+        defer { vm.close(); live.stopAll() }
+        let rt = try XCTUnwrap(vm.runtime)
+        let ledger = DeliveryLedger(directory: dir)
+        func approval(_ member: String, _ blocked: Bool) async throws {
+            try hook(blocked ? "PermissionRequest" : "Notification", in: dir, member: member,
+                     backend: "agy", notification: blocked ? nil : "elicitation_complete")
+            try await waitUntil { rt.state(of: member).needsAttention == blocked }
+        }
+        func finish(_ member: String, _ text: String) async throws {
+            try rt.post(text, as: member)
+            try hook("Stop", in: dir, member: member)
+            try await waitUntil { !rt.hasDeliveryInFlight(for: member) }
+        }
+        for name in ["c", "waiting"] {
+            try hook("SessionStart", in: dir, member: name)
+            try await waitUntil { rt.hasDeliveryInFlight(for: name) }
+            try hook("UserPromptSubmit", in: dir, member: name)
+        }
+        try await finish("c", "Hello")
+        try await approval("waiting", true)
+        try await approval("starting", true)
+        vm.draft = "Which train?"
+        XCTAssertTrue(vm.canAskIndependently)
+        vm.askIndependently = true
+        guard vm.send(vm.draft) else { return XCTFail(vm.sendError ?? "Independent send failed") }
+        try await waitUntil { rt.independentRound != nil }
+        XCTAssertEqual(rt.independentRound?.waiting, Set(config.order))
+        // A second dialog, even before the first prompt, must not drop the queued question.
+        for name in ["waiting", "starting"] {
+            try await approval(name, false)
+            try await approval(name, true)
+        }
+        try await waitUntil { rt.hasDeliveryInFlight(for: "c") }
+        try hook("UserPromptSubmit", in: dir)
+        try await finish("c", "The private express")
+        XCTAssertEqual(rt.independentRound?.waiting, ["waiting", "starting"])
+        XCTAssertFalse(vm.canDiscuss)
+        rt.setMuted("starting", true)
+        XCTAssertEqual(rt.independentRound?.waiting, ["waiting"])
+        try await approval("waiting", false)
+        try rt.post("Ready now", as: "waiting")
+        try hook("Stop", in: dir, member: "waiting")
+        try await waitUntil { ledger.open().contains { $0.id.hasPrefix("independent-") } }
+        let prompt = try XCTUnwrap(ledger.open().first)
+        XCTAssertEqual(prompt.member, "waiting")
+        XCTAssertTrue(prompt.text?.contains("Which train?") == true)
+        XCTAssertFalse(prompt.text?.contains("The private express") == true)
+        try hook("UserPromptSubmit", in: dir, member: "waiting")
+        try await finish("waiting", "The local")
+        XCTAssertTrue(vm.canDiscuss)
+        XCTAssertEqual(rt.independentRound?.replies.map(\.sender), ["c", "waiting"])
     }
 
     @MainActor

@@ -36,10 +36,15 @@ enum RenderReplayCommand {
         let live = arguments.contains("--live")
         Task { @MainActor in
             do {
+                // App Nap can throttle the offscreen window midway through the benchmark.
+                // Keep replay timings comparable without keeping the Mac awake.
+                let activity = ProcessInfo.processInfo.beginActivity(
+                    options: .userInitiatedAllowingIdleSystemSleep, reason: "Measuring offscreen chat rendering")
+                defer { ProcessInfo.processInfo.endActivity(activity) }
                 if live { try await replayLive(source: source, output: output) }
                 else { try await replay(source: source, output: output, stress: stress) }
-                exit(0)
             } catch { print("render-replay: \(error)"); exit(1) }
+            exit(0)
         }
         return true
     }
@@ -258,7 +263,7 @@ enum RenderReplayCommand {
         var stressDelays: [Double] = []
         var scrollSteps = 0
         if stress {
-            // Exercise anchor conversion as the window reflows, lazy rows enter/leave the viewport, and
+            // Exercise anchor conversion as the window reflows, rows enter and leave the viewport, and
             // the pointer crosses text. Events go only to this offscreen window; the real pointer stays put.
             for step in 0..<100 {
                 let start = ProcessInfo.processInfo.systemUptime

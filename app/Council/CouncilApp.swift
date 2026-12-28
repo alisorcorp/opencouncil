@@ -19,7 +19,7 @@ struct CouncilApp: App {
         // this costs. The return value is deliberately dropped — an `App` struct has nowhere to keep it that
         // outlives this call, so the watchdog owns itself for the life of the process and is reached again
         // through `StallWatchdog.running`.
-        StallWatchdog.startUnlessDisabled()
+        if !AppEnvironment.isTestHost { StallWatchdog.startUnlessDisabled() }
     }
 
     var body: some Scene {

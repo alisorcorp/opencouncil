@@ -172,18 +172,24 @@ final class SessionsModel {
         guard title != session.title else { return nil }
 
         // `YYYY-MM-DD_HHMMSS_slug`, as both tools name a chat directory.
-        let name = session.directory.lastPathComponent
+        let chats = paths.chats.resolvingSymlinksInPath()
+        let source = session.directory.resolvingSymlinksInPath()
+        guard source.deletingLastPathComponent().path == chats.path, source.lastPathComponent == session.id else {
+            return "The chat folder changed. Reopen the chat and try again."
+        }
+        let name = source.lastPathComponent
         guard name.count > 18 else { return "This chat's folder is not named the way the CLI names one." }
         let stamp = String(name.prefix(17))
-        let target = paths.chats.appendingPathComponent("\(stamp)_\(ChatSessionFactory.slugify(title, 24))")
+        let target = chats.appendingPathComponent("\(stamp)_\(ChatSessionFactory.slugify(title, 24))", isDirectory: true)
+        let moves = target.lastPathComponent != name
         let fm = FileManager.default
-        if target != session.directory, fm.fileExists(atPath: target.path) {
+        if moves, fm.fileExists(atPath: target.path) {
             return "A chat folder called “\(target.lastPathComponent)” already exists."
         }
 
         // The title goes in first so a failed move leaves nothing renamed; the JSON is edited key by key
         // because `config.json` is the CLI's file and carries member fields the app does not model.
-        let configURL = session.directory.appendingPathComponent("config.json")
+        let configURL = source.appendingPathComponent("config.json")
         guard let data = try? Data(contentsOf: configURL),
               var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return "Could not read \(configURL.lastPathComponent)."
@@ -197,15 +203,15 @@ final class SessionsModel {
         }
         do { try write(json) } catch { return error.localizedDescription }
 
-        if target != session.directory {
+        if moves {
             do {
-                try fm.moveItem(at: session.directory, to: target)
+                try fm.moveItem(at: source, to: target)
             } catch {
                 json["title"] = previous
                 try? write(json)
                 return error.localizedDescription
             }
-            repointCurrent(from: session.directory, to: target)
+            repointCurrent(from: source, to: target)
             if selectedID == session.id { selectedID = target.lastPathComponent }
             unread[target.lastPathComponent] = unread.removeValue(forKey: session.id)
         }

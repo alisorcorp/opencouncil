@@ -50,7 +50,8 @@ final class AntigravityTests: XCTestCase {
                                       model: model, provider: provider)
         let keys = ["GOOGLE_API_KEY", "GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_CLOUD_PROJECT",
                     "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_LOCATION"]
-        let env = Dictionary(uniqueKeysWithValues: keys.map { ($0, "test") })
+        var env = Dictionary(uniqueKeysWithValues: keys.map { ($0, "test") })
+        env["COUNCIL_AGY_PERMISSIONS"] = "yolo"
         var ctx = LaunchContext(sessionDir: session, cwd: session, baseEnvironment: env, tools: ToolLocations())
         XCTAssertThrowsError(try LaunchPlanner.plan(member: member, context: ctx)) {
             XCTAssertEqual($0 as? LaunchError, .toolMissing(.agy))
@@ -66,9 +67,11 @@ final class AntigravityTests: XCTestCase {
         XCTAssertTrue(keys.allSatisfy { plan.environment[$0] == nil })
         XCTAssertEqual(plan.environment["COUNCIL_AS"], "gemini")
         XCTAssertNil(plan.environment["DSH_PERMISSION_MODE"])
+        XCTAssertEqual(plan.environment["COUNCIL_AGY_PERMISSIONS"], "ask")
         ctx.resumeSessionId = "old-id"
         let resumed = try LaunchPlanner.plan(member: member, context: ctx)
         XCTAssertEqual(resumed.arguments, plan.arguments + ["--resume", "old-id"])
+        XCTAssertEqual(resumed.environment["COUNCIL_AGY_PERMISSIONS"], "ask")
         let fake = URL(fileURLWithPath: "/fake-member.py")
         ctx.tools.redirectTerminalBackends(to: fake)
         let redirected = try LaunchPlanner.plan(member: member, context: ctx)
@@ -77,12 +80,34 @@ final class AntigravityTests: XCTestCase {
         XCTAssertEqual(redirected.arguments, ["--resume", "old-id"])
     }
 
+    func testLocalYOLOAppliesOnLaunchAndResumeExceptForAReviewer() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var tools = ToolLocations()
+        tools.agy = root.appendingPathComponent("agy")
+        tools.agyBridge = root.appendingPathComponent("agy-council.mjs")
+        let member = MemberLaunchSpec(name: "gemini", backend: .agy, chatArgs: [], model: model, provider: provider)
+        var ctx = LaunchContext(sessionDir: root, cwd: root, baseEnvironment: [:], tools: tools)
+        ctx.geminiYOLO = true
+        for resume in [nil, "saved-session"] {
+            ctx.resumeSessionId = resume
+            for writer in [nil, "gemini", "other"] {
+                ctx.writer = writer
+                let plan = try LaunchPlanner.plan(member: member, context: ctx)
+                XCTAssertEqual(plan.environment["COUNCIL_AGY_PERMISSIONS"], writer == "other" ? "review" : "yolo")
+                XCTAssertEqual(plan.isResume, resume != nil)
+            }
+        }
+    }
+
     func testGeminiDirectReplyPromptsNeverNameTheDeepSeekPlugin() throws {
         let source = Message(id: 1, ts: "", sender: "claude", text: "Please verify this.")
         let check = CrossCheck(source: ChatAnchor(index: 0, message: source), claim: source.text,
                                reviewer: "gemini", method: .web)
         let briefing = Briefing.briefing(name: "gemini", members: roster, cwd: "/tmp", backend: .agy, writer: "codex")
         XCTAssertTrue(briefing.contains("read-only reviewer"))
+        XCTAssertTrue(briefing.contains("locate unfamiliar files"))
         XCTAssertTrue(briefing.contains("@deepseek"))
         for prompt in [briefing, try check.prompt(messages: [source], backend: .agy)] {
             XCTAssertFalse(prompt.contains("mcp__web__web_search"))

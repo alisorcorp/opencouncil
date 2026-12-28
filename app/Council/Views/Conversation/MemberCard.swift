@@ -46,6 +46,7 @@ struct MemberCard: View {
                 Text(title).font(Typography.calloutSemibold)
                 if !detail.isEmpty {
                     Text(detail).font(Typography.caption).foregroundStyle(.secondary)
+                        .lineLimit(isBlocked ? 2 : nil)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

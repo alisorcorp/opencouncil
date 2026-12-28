@@ -17,6 +17,7 @@ struct MessageBubble: View {
     var index: Int = 0
 
     @State private var selection: TextualSelection?
+    @Environment(TranscriptRowOrigin.self) private var rowOrigin: TranscriptRowOrigin?
 
     private static let personDisc = Palette.dynamic(light: Palette.accent.opacity(0.12), dark: Color(hex: 0x15312E))
     private static let toolbar = Palette.dynamic(light: .white, dark: Color(hex: 0x2B2B2C))
@@ -203,7 +204,9 @@ struct MessageBubble: View {
     /// in the layout of the text underneath it or intercept drag events.
     private func selectionBar(_ vm: SessionViewModel, selection: TextualSelection, rect: CGRect) -> some View {
         GeometryReader { proxy in
-            let above = proxy.frame(in: .scrollView).minY + rect.minY >= 36
+            let top = rowOrigin.map { $0.y + proxy.frame(in: .named(TranscriptRowOrigin.space)).minY }
+                ?? proxy.frame(in: .scrollView).minY
+            let above = top + rect.minY >= 36
             // Keep the header buttons accessible for a first-line selection.
             let reserve: CGFloat = above && rect.minY < 36 && !message.isFromUser ? 108 : 0
             // On very short questions the Quote button can be wider than the bubble.

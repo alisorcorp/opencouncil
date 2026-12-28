@@ -171,6 +171,9 @@ final class SessionRuntime {
                 ctx.claudeSettingsFile = try HookConfig.writeClaudeSettings(
                     sessionDir: directory, member: name, councilExecutable: environment.tools.councilCommand)
             }
+            if spec.backend == .agy {
+                ctx.geminiYOLO = UserDefaults.standard.bool(forKey: AppEnvironment.geminiYOLOKey)
+            }
             if spec.backend == .kimi {
                 ctx.kimiHome = try HookConfig.writeKimiHome(
                     sessionDir: directory, member: name, cwd: cwd,
@@ -313,8 +316,10 @@ final class SessionRuntime {
 
     var independentRound: IndependentRound? { router.independentRound }
 
+    // Eligibility means a question can be queued. Only readyForDelivery decides
+    // when to send it, including after a startup dialog or a tool approval.
     var availableForIndependent: Set<String> {
-        Set(members.filter { !muted.contains($0) && hosts[$0]?.isRunning == true && !state(of: $0).needsAttention })
+        Set(members.filter { !muted.contains($0) && hosts[$0]?.isRunning == true && !state(of: $0).hasGivenUp })
     }
 
     func discuss(_ question: ChatAnchor) throws {
@@ -644,7 +649,12 @@ final class SessionRuntime {
             case .finished(let member):
                 router.memberFinished(member)
             case .unavailable(let member):
-                router.memberUnavailable(member, inFlight: supervisor.hasDeliveryInFlight(for: member))
+                // A dialog can pause a delivery or precede the first one. Keep both
+                // active and queued turns until the member answers, exits or fails.
+                switch supervisor.state(of: member) {
+                case .blocked, .blockedBeforeStart: continue
+                default: router.memberUnavailable(member, inFlight: supervisor.hasDeliveryInFlight(for: member))
+                }
             }
         }
         if appState.independentRound != independentRound { saveState() }

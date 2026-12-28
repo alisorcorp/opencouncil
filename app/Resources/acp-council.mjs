@@ -80,22 +80,64 @@ export async function runACP(adapter) {
     });
   }
 
+  function describe(tool) {
+    return adapter.describeTool?.(tool) ?? { tool_name: tool.title ?? 'tool' };
+  }
+
+  // Keep the exact ID next to the text shown to the user. Two grants of the same
+  // kind can have very different scopes. Never guess the scope of an unnamed one.
+  function alwaysOptions(options) {
+    if (!adapter.allowAlways) return [];
+    const choices = [];
+    const names = new Set();
+    for (const option of options) {
+      if (option.kind !== 'allow_always' || typeof option.name !== 'string') continue;
+      const name = option.name.trim();
+      if (!name || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)) continue;
+      // Fall back to Y/N if labels repeat or the numbered choices would need two digits.
+      if (names.has(name) || choices.length === 9) return [];
+      names.add(name);
+      choices.push({ kind: option.kind, name, optionId: option.optionId });
+    }
+    return choices;
+  }
+
   function promptApproval() {
-    const { params } = approvals[0];
+    const { params, choices } = approvals[0];
     const tool = { ...tools.get(params.toolCall.toolCallId), ...params.toolCall };
     show('Permission requested · ' + (tool.title ?? 'tool'));
     show(JSON.stringify(tool.rawInput ?? {}));
-    show('Allow once? Press Y to allow or N to deny.');
-    event('PermissionRequest', { tool_name: tool.title ?? 'a tool' });
+    show('Press Y to allow once or N to deny.');
+    if (choices.length === 1) {
+      show('Press Shift+A to always allow · ' + choices[0].name);
+    } else if (choices.length > 1) {
+      show('To always allow, press Shift+A, then choose a number:');
+      choices.forEach((option, i) => show('  ' + (i + 1) + ' · ' + option.name));
+    }
+    event('PermissionRequest', describe(tool));
   }
 
-  function decide(allow) {
-    const { id, params } = approvals.shift();
-    const kind = allow ? 'allow_once' : 'reject_once';
-    const option = params.options.find(o => o.kind === kind);
+  function decide(key) {
+    const approval = approvals[0];
+    const { id, params, choices } = approval;
+    let option;
+    if (/^[yYnN]$/.test(key)) {
+      const kind = key.toLowerCase() === 'y' ? 'allow_once' : 'reject_once';
+      option = params.options.find(o => o.kind === kind);
+    } else if (key === 'A' && choices.length > 1) {
+      approval.choosing = true;
+      show('Choose a scope (1–' + choices.length + '), Y to allow once, or N to deny.');
+      return;
+    } else {
+      if (key === 'A') option = choices[0];
+      else if (approval.choosing) option = choices[Number(key) - 1];
+      if (!option) return;
+    }
+    approvals.shift();
     const outcome = option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' };
     send({ id, result: { outcome } });
-    show(allow && option ? 'Allowed once.' : 'Denied.');
+    if (option?.kind === 'allow_always') show('Always allowed · ' + option.name);
+    else show(option?.kind === 'allow_once' ? 'Allowed once.' : 'Denied.');
     if (approvals.length) promptApproval();
     else event('Notification', { notification_type: 'elicitation_complete' });
   }
@@ -118,14 +160,14 @@ export async function runACP(adapter) {
         turn.text = '';
         tools.set(u.toolCallId, u);
         show('› ' + u.title);
-        event('PreToolUse', { tool_name: u.title });
+        event('PreToolUse', describe(u));
         break;
       case 'tool_call_update':
         if (!['completed', 'failed'].includes(u.status)) return;
-        const name = tools.get(u.toolCallId)?.title ?? 'tool';
+        const tool = tools.get(u.toolCallId) ?? u;
         tools.delete(u.toolCallId);
-        show('  ' + u.status);
-        event(u.status === 'failed' ? 'PostToolUseFailure' : 'PostToolUse', { tool_name: name });
+        show('  ' + u.status + (u.status === 'failed' && tool.title ? ' · ' + tool.title : ''));
+        event(u.status === 'failed' ? 'PostToolUseFailure' : 'PostToolUse', describe(tool));
         break;
     }
   }
@@ -137,7 +179,13 @@ export async function runACP(adapter) {
     if (msg.method === 'session/update' && msg.params?.sessionId === sessionId) {
       update(msg.params.update);
     } else if (msg.method === 'session/request_permission' && turn && msg.params?.sessionId === sessionId) {
-      approvals.push(msg);
+      if (!msg.params.toolCall?.toolCallId || !Array.isArray(msg.params.options)
+          || msg.params.options.some(o => typeof o?.optionId !== 'string' || !o.optionId.trim() || !o.kind)
+          || new Set(msg.params.options.map(o => o.optionId)).size !== msg.params.options.length) {
+        send({ id: msg.id, result: { outcome: { outcome: 'cancelled' } } });
+        return;
+      }
+      approvals.push({ id: msg.id, params: msg.params, choices: alwaysOptions(msg.params.options), choosing: false });
       if (approvals.length === 1) promptApproval();
     } else if (msg.method && msg.id != null) {
       send({ id: msg.id, error: { code: -32601, message: 'Unsupported request' } });
@@ -197,7 +245,7 @@ export async function runACP(adapter) {
   let frame = '';
   process.stdin.setEncoding('utf8').on('data', chunk => {
     if (!frame && !chunk.includes('\x1e')) {
-      if (approvals.length && /^[yYnN]$/.test(chunk)) decide(chunk.toLowerCase() === 'y');
+      if (approvals.length && /^[yYnNA1-9]$/.test(chunk)) decide(chunk);
       if (turn && chunk === '\x03') send({ method: 'session/cancel', params: { sessionId } });
       return;
     }

@@ -45,6 +45,37 @@ final class SessionRenameTests: XCTestCase {
     }
 
     @MainActor
+    func testLinkedWorkspaceCanChangeTitleWithoutMovingTheSameFolder() async throws {
+        let id = "2026-01-01_120000_old-name"
+        let chat = try makeChat(id, title: "old name")
+        let link = root.appendingPathComponent("workspace")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+        let model = SessionsModel(paths: CouncilPaths(root: link))
+        let session = try XCTUnwrap(SessionStore.chatSummary(directory: chat.resolvingSymlinksInPath()))
+        model.selectedID = id
+        let problem = await model.rename(session, to: "Old Name!", live: nil)
+        XCTAssertNil(problem)
+        XCTAssertEqual(try ChatConfig.load(from: chat).title, "Old Name!")
+        XCTAssertEqual(model.selectedID, id)
+        XCTAssertEqual(summary(model, id)?.title, "Old Name!")
+    }
+
+    @MainActor
+    func testRenameRefusesAnIndividuallyRedirectedChat() async throws {
+        let id = "2026-01-01_120000_old-name"
+        let chat = try makeChat(id, title: "old name")
+        let session = try XCTUnwrap(SessionStore.chatSummary(directory: chat))
+        let moved = root.appendingPathComponent(id)
+        try FileManager.default.moveItem(at: chat, to: moved)
+        try FileManager.default.createSymbolicLink(at: chat, withDestinationURL: moved)
+        let model = SessionsModel(paths: CouncilPaths(root: root))
+        let problem = await model.rename(session, to: "New title", live: nil)
+        XCTAssertNotNil(problem)
+        XCTAssertEqual(try ChatConfig.load(from: moved).title, "old name")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: chat.path), moved.path)
+    }
+
+    @MainActor
     func testTheFolderMovesWithTheTitle() async throws {
         try makeChat("2026-01-01_120000_old-name", title: "old name")
         let model = SessionsModel(paths: CouncilPaths(root: root))

@@ -44,6 +44,7 @@ final class TerminalHostTests: XCTestCase {
 
     func testHostGuardKeepsTheAppAwayFromTheCouncilFolder() {
         XCTAssertTrue(AppEnvironment.isTestHost, "the test host must not bootstrap against ~/Documents")
+        XCTAssertNil(StallWatchdog.running, "test pauses must not create stall reports in the user's logs")
     }
 
     @MainActor
