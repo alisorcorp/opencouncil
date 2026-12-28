@@ -61,7 +61,7 @@ struct ConversationView: View {
                          onTake: { vm.takeSlot(from: $0) }) { vm.capReached = false }
         }
         .sheet(item: $vm.branchPoint) { point in
-            if let sessions { BranchChatSheet(point: point, sessions: sessions) }
+            if let sessions { BranchChatSheet(point: point, sessions: sessions, writer: vm.config?.writer) }
         }
         .sheet(item: $vm.decisionDraft) { draft in DecisionSheet(vm: vm, draft: draft) }
     }
@@ -111,7 +111,7 @@ private struct ChatHeader: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Text(vm.title)
-                    .font(Typography.font(26, .bold)).tracking(-0.65).foregroundStyle(Palette.ink)
+                    .font(Typography.font(26, .bold)).foregroundStyle(Palette.ink)
                     .lineLimit(1).truncationMode(.tail)
                     .help(vm.title)
                 Spacer(minLength: 2)

@@ -1,14 +1,14 @@
 import SwiftUI
 import AppKit
 
-/// Golos Text ships in `Resources/Fonts` with its SIL OFL 1.1 licence.
+/// Instrument Sans ships in `Resources/Fonts` with its SIL OFL 1.1 licence.
 /// `ATSApplicationFontsPath` registers it for Council. The terminal and code stay monospaced.
 enum Typography {
-    static let family = "Golos Text"
+    static let family = "Instrument Sans"
 
     /// Named weights on the bundled font's `wght` axis.
     enum Weight: Int, CaseIterable {
-        case regular = 400, medium = 500, semibold = 600, bold = 700, extraBold = 800, black = 900
+        case regular = 400, medium = 500, semibold = 600, bold = 700
 
         var axis: Double { Double(rawValue) }
 
@@ -18,8 +18,6 @@ enum Typography {
             case .medium: return .medium
             case .semibold: return .semibold
             case .bold: return .bold
-            case .extraBold: return .heavy
-            case .black: return .black
             }
         }
     }
@@ -94,7 +92,7 @@ enum Typography {
 }
 
 extension View {
-    /// Golos Text at an explicit size, e.g. `.appFont(17, .bold)`.
+    /// Instrument Sans at an explicit size, e.g. `.appFont(17, .bold)`.
     func appFont(_ size: CGFloat, _ weight: Typography.Weight = .regular) -> some View {
         font(Typography.font(size, weight))
     }

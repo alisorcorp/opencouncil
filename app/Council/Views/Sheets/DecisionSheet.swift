@@ -5,6 +5,7 @@ struct DecisionSheet: View {
     let vm: SessionViewModel
     let draft: DecisionDraft
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.councilSheetHeight) private var heightLimit
 
     private enum Page { case library, editor, preview }
     @State private var page: Page
@@ -15,6 +16,7 @@ struct DecisionSheet: View {
     @State private var pendingDelete: ProjectDecision?
     @State private var issue: String?
     @State private var writing = false
+    @FocusState private var activeField: String?
 
     init(vm: SessionViewModel, draft: DecisionDraft) {
         self.vm = vm
@@ -33,9 +35,14 @@ struct DecisionSheet: View {
         }
     }
 
+    private var height: CGFloat { min(heightLimit, page == .editor ? 820 : 650) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 0) {
             header
+                .padding(.leading, SheetStyle.margin + SheetStyle.inset)
+                .padding(.trailing, SheetStyle.margin)
+                .padding(.top, SheetStyle.top).padding(.bottom, 28)
             Group {
                 if store == nil {
                     if let issue {
@@ -53,18 +60,13 @@ struct DecisionSheet: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if store != nil, let issue {
-                Text(issue).font(Typography.callout).foregroundStyle(Palette.vermilion)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            controls
+            .padding(.horizontal, SheetStyle.margin)
+            .padding(.bottom, 28)
+            controls.sheetFooter(error: store == nil ? nil : issue)
         }
-        .padding(22)
-        .frame(width: 570, height: min(550, (NSScreen.main?.visibleFrame.height ?? 800) - 96))
-        .font(Typography.body)
-        .foregroundStyle(Palette.ink)
-        .background(Palette.surface)
-        .tint(Palette.accent)
+        .frame(width: 720)
+        .frame(idealHeight: height, maxHeight: height)
+        .sheetSurface()
         .disabled(writing)
         .interactiveDismissDisabled(writing || page == .editor)
         .task {
@@ -90,20 +92,16 @@ struct DecisionSheet: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    Image(systemName: "checkmark.seal.fill").foregroundStyle(Palette.gold)
-                    Text(title)
-                }
-                .font(Typography.title2)
+                Text(title).font(SheetStyle.title).accessibilityAddTraits(.isHeader)
                 if let path = store?.projectPath ?? draft.project {
-                    Text(path).font(Typography.callout).foregroundStyle(Palette.secondaryText)
+                    Text(verbatim: path).font(SheetStyle.label).foregroundStyle(SheetStyle.detail)
                         .lineLimit(1).truncationMode(.head).help(path)
                 }
             }
             Spacer()
             if page == .library, store != nil {
                 Button { edit(ProjectDecision()) } label: { Label("New decision", systemImage: "plus") }
-                    .buttonStyle(QuietButtonStyle()).fixedSize()
+                    .buttonStyle(SheetButtonStyle()).fixedSize()
             }
         }
     }
@@ -114,37 +112,56 @@ struct DecisionSheet: View {
                                    description: Text("Save a message or a selected passage, or write a new decision here."))
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(records) { record in
+                        if record.id != records.first?.id { SheetDivider().padding(.horizontal, SheetStyle.inset) }
                         DecisionRow(record: record, selected: Binding(get: { selection.contains(record.id) }, set: { on in
                             if on { selection.insert(record.id) } else { selection.remove(record.id) }
                         }), edit: { edit(record) }, remove: { pendingDelete = record })
                     }
                 }
+                .sheetPanel()
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
     private var editor: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let source = entry.source {
-                Label(source.attribution, systemImage: "quote.opening").lineLimit(1).help(source.attribution)
-                    .font(Typography.calloutMedium).foregroundStyle(Palette.secondaryText)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) {
+                field("Decision", prompt: "What did you decide?", text: $entry.decision,
+                      detail: entry.source?.attribution, height: 154)
+                field("Reasoning", prompt: "Why did you choose this approach?", text: $entry.reasoning)
+                field("Open objections", prompt: "What concerns remain?", text: $entry.objections)
             }
-            field("Decision", text: $entry.decision)
-            field("Reasoning", text: $entry.reasoning)
-            field("Open objections", text: $entry.objections)
         }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
-    private func field(_ label: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(Typography.headline)
+    private func field(_ label: String, prompt: String, text: Binding<String>,
+                       detail: String? = nil, height: CGFloat = 125) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(label).font(SheetStyle.section).accessibilityAddTraits(.isHeader)
+                if let detail {
+                    Text(verbatim: detail).lineLimit(1).help(detail)
+                        .font(SheetStyle.label).foregroundStyle(SheetStyle.detail)
+                }
+            }
+            .padding(.horizontal, SheetStyle.inset)
             TextEditor(text: text)
-                .font(Typography.font(14))
+                .font(SheetStyle.label)
+                .focused($activeField, equals: label)
                 .scrollContentBackground(.hidden)
-                .padding(8)
-                .councilEdge(radius: 8)
+                .padding(.horizontal, 11).padding(.vertical, SheetStyle.inset)
+                .frame(height: height)
+                .overlay(alignment: .topLeading) {
+                    if text.wrappedValue.isEmpty {
+                        Text(prompt).foregroundStyle(SheetStyle.detail)
+                            .padding(SheetStyle.inset).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .sheetPanel(focused: activeField == label)
                 .accessibilityLabel(label)
         }
     }
@@ -153,53 +170,54 @@ struct DecisionSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(vm.draft.isEmpty ? "Add this text to the message box. You can edit it before sending."
                  : "Add this text after your existing draft. You can edit it before sending.")
-                .foregroundStyle(Palette.secondaryText)
+                .font(Typography.body).foregroundStyle(SheetStyle.detail)
+                .padding(.horizontal, SheetStyle.inset)
             ScrollView {
                 Text(verbatim: ProjectDecision.context(selected))
                     .lineSpacing(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
-                    .padding(14)
+                    .padding(SheetStyle.inset)
             }
-            .councilEdge()
+            .sheetPanel()
         }
     }
 
     private var controls: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             if writing { ProgressView().controlSize(.small) }
             else if store != nil {
                 Text(page == .preview ? "Nothing is sent until you press Send." : "Saved on this Mac for chats in this folder.")
-                    .font(Typography.callout).foregroundStyle(Palette.secondaryText)
+                    .font(Typography.body).foregroundStyle(SheetStyle.detail)
             }
             Spacer()
             Button(page == .preview ? "Back" : page == .editor && store != nil ? "Cancel" : "Close") {
                 if page == .library || draft.initial != nil || store == nil { dismiss() }
                 else { page = .library; issue = nil }
             }
-            .buttonStyle(QuietButtonStyle())
+            .buttonStyle(SheetButtonStyle(kind: .quiet))
             .keyboardShortcut(.cancelAction)
             if store != nil {
                 switch page {
                 case .library:
                     if !records.isEmpty {
                         Button(selection.isEmpty ? "Preview" : "Preview (\(selection.count))") { page = .preview; issue = nil }
-                            .buttonStyle(MintButtonStyle()).disabled(selection.isEmpty)
+                            .buttonStyle(SheetButtonStyle(kind: .primary)).disabled(selection.isEmpty)
                     }
                 case .editor:
                     Button(original == nil ? "Save decision" : "Save changes") {
                         update { [entry, original] in try $0.save(entry, replacing: original) }
                     }
-                    .buttonStyle(MintButtonStyle())
+                    .buttonStyle(SheetButtonStyle(kind: .primary))
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!entry.hasDecision)
                 case .preview:
                     Button("Add to draft", action: insert)
-                        .buttonStyle(MintButtonStyle()).disabled(selection.isEmpty)
+                        .buttonStyle(SheetButtonStyle(kind: .primary)).disabled(selection.isEmpty)
                 }
             }
         }
-        .frame(minHeight: 32)
+        .frame(minHeight: 34)
     }
 
     private func edit(_ record: ProjectDecision) {
@@ -254,12 +272,12 @@ private struct DecisionRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Toggle("Select decision", isOn: $selected).toggleStyle(.checkbox).labelsHidden().padding(.top, 6)
+            Toggle("Select decision", isOn: $selected).toggleStyle(.checkbox).labelsHidden().padding(.top, 5)
                 .accessibilityLabel("Select \(record.decision.prefix(70))")
             VStack(alignment: .leading, spacing: 6) {
                 Button { expanded.toggle() } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: record.decision).font(Typography.font(14, .semibold))
+                        Text(verbatim: record.decision).font(Typography.font(14, .medium))
                             .lineLimit(expanded ? nil : 2)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -276,7 +294,7 @@ private struct DecisionRow: View {
                 }
                 Text([record.source?.attribution, record.created.formatted(date: .abbreviated, time: .omitted)]
                     .compactMap { $0 }.joined(separator: " · "))
-                    .font(Typography.callout).foregroundStyle(Palette.secondaryText)
+                    .font(Typography.body).foregroundStyle(SheetStyle.detail)
                     .lineLimit(expanded ? nil : 1)
             }
             .padding(.vertical, 5)
@@ -286,9 +304,8 @@ private struct DecisionRow: View {
             }
             .buttonStyle(QuietButtonStyle())
         }
-        .padding(12)
-        .councilEdge()
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Palette.accent : .clear))
+        .sheetRow()
+        .background(selected ? Palette.accent.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 9))
     }
 
     @ViewBuilder private func detail(_ title: String, _ text: String) -> some View {

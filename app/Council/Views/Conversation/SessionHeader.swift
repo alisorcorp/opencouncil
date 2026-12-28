@@ -9,7 +9,7 @@ struct SessionHeader: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(vm.title).font(Typography.font(22, .bold)).tracking(-0.45)
+                Text(vm.title).font(Typography.font(22, .bold))
                     .foregroundStyle(Palette.ink).lineLimit(1).help(vm.title)
                 Text(subtitle).font(Typography.callout).foregroundStyle(Palette.secondaryText).lineLimit(1)
             }

@@ -170,7 +170,7 @@ public enum LaunchError: Error, LocalizedError, Equatable {
         case .toolMissing(.agy): return "Antigravity CLI (agy) is missing. Install it and run agy login with your Google AI Pro account."
         case .missingAntigravityBridge: return "The Antigravity adapter is missing from Council.app."
         case .toolMissing(let b): return "\(b.rawValue) is not installed or not on your PATH"
-        case .missingHarnessBridge: return "The DeepSeek Harness adapter is missing from Council.app."
+        case .missingHarnessBridge: return "The DeepSeek adapter is missing from Council.app."
         case .unsupportedBackend(let b): return "\(b) members cannot run in the app"
         }
     }

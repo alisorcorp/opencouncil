@@ -23,39 +23,30 @@ struct RedoVerdictSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Redo verdict").font(Typography.title2)
-            Text(source.displayTitle).font(Typography.headline).lineLimit(2)
-            Text("Only the moderator will run. They’ll review the original question and each member’s latest successful answer. Council saves the new verdict separately.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if moderators.isEmpty {
-                Text("No moderator is available. Check your member settings.").foregroundStyle(Palette.vermilion)
-            } else {
-                Picker("Moderator", selection: $moderator) {
-                    ForEach(moderators) { Text($0.label).tag($0.name) }
+        SheetForm(title: "Redo verdict",
+                  detail: "Only the moderator runs again. They review the original question and each member’s latest successful answer.",
+                  width: 596, error: error) {
+            SheetGroup {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Original question").font(Typography.body).foregroundStyle(SheetStyle.detail)
+                    Text(verbatim: source.displayTitle).lineLimit(3).help(source.displayTitle)
                 }
-                .disabled(creating)
+                .sheetRow()
+                if moderators.isEmpty {
+                    Text("No moderator is available. Check your member settings.")
+                        .foregroundStyle(SheetStyle.warning).sheetRow()
+                } else {
+                    SheetPicker(label: "Moderator", value: factory.config.members[moderator]?.label ?? moderator,
+                                selection: $moderator) {
+                        ForEach(moderators) { Text($0.label).tag($0.name) }
+                    }
+                    .disabled(creating)
+                }
             }
-            if let error {
-                Text(error).font(Typography.callout).foregroundStyle(Palette.vermilion)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                if creating { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction).disabled(creating)
-                Button("Run moderator", action: create)
-                    .buttonStyle(MintButtonStyle()).keyboardShortcut(.defaultAction)
-                    .disabled(creating || moderator.isEmpty)
-            }
+        } actions: {
+            SheetActions(title: "Run moderator", summary: "The new verdict is saved separately.",
+                         busy: creating, disabled: moderator.isEmpty, action: create)
         }
-        .padding(24)
-        .frame(width: 460)
-        .font(Typography.body)
-        .background(Palette.surface)
-        .tint(Palette.accent)
         .interactiveDismissDisabled(creating)
     }
 

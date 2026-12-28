@@ -45,6 +45,6 @@ struct CouncilApp: App {
                 .environment(environment)
                 .preferredColorScheme(appearance.colorScheme)
         }
-        .defaultSize(width: 620, height: 420)
+        .defaultSize(width: 720, height: 680)
     }
 }

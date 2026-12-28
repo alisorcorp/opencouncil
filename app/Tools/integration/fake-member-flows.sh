@@ -168,7 +168,7 @@ run_happy() {
 }
 
 run_dsh() {
-  echo "DeepSeek Harness: use the fake terminal for both startup and delivery"
+  echo "DeepSeek: use the fake terminal for both startup and delivery"
   chat=$(new_chat dsh)
   python3 - "$chat/config.json" <<'PYDSH'
 import json, sys, tomllib

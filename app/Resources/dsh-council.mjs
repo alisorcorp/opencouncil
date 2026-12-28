@@ -13,7 +13,7 @@ const search = join(homedir(), '.pi/agent/npm/node_modules/pi-web-access/dist/mc
 const usage = (sessionId, turn) => usageReport(home, sessionId, turn);
 
 await runACP({
-  backend: 'dsh', title: 'DeepSeek Harness', command: 'dsh',
+  backend: 'dsh', title: 'DeepSeek', command: 'dsh',
   args: ['--profile', 'acp', '--patch', patch],
   failureHint: () => 'Check the OpenRouter profile, credentials and connection.',
   servers() {

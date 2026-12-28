@@ -6,15 +6,18 @@ import AppKit
 /// `ATSApplicationFontsPath` entry goes missing: the app just renders in the system font. These tests fail instead.
 final class TypographyTests: XCTestCase {
     func testBundledDisplayFontIsRegistered() {
-        XCTAssertNotNil(Bundle.main.url(forResource: "GolosText-VariableFont_wght", withExtension: "ttf",
+        XCTAssertNotNil(Bundle.main.url(forResource: "InstrumentSans", withExtension: "ttf",
                                        subdirectory: "Resources/Fonts"))
-        XCTAssertTrue(Typography.isAvailable, "Check Resources/Fonts and ATSApplicationFontsPath for Golos Text")
+        XCTAssertNotNil(Bundle.main.url(forResource: "InstrumentSans-Italic", withExtension: "ttf",
+                                       subdirectory: "Resources/Fonts"))
+        XCTAssertEqual(NSFont(name: "InstrumentSans-Italic", size: 14)?.familyName, "Instrument Sans")
+        XCTAssertTrue(Typography.isAvailable, "Check Resources/Fonts and ATSApplicationFontsPath for Instrument Sans")
     }
 
     func testWeightsResolveToDistinctFaces() {
         guard Typography.isAvailable else { return XCTFail("font missing") }
         let regular = Typography.nsFont(20, .regular)
-        let bold = Typography.nsFont(20, .black)
+        let bold = Typography.nsFont(20, .bold)
         XCTAssertNotNil(regular)
         XCTAssertNotNil(bold)
         // A variable font that ignored the axis would draw both weights identically.
@@ -30,7 +33,7 @@ final class TypographyTests: XCTestCase {
     /// the system font, which is exactly the regression these tests exist to catch.
     func testEveryWeightResolvesToTheBundledFace() {
         for weight in Typography.Weight.allCases {
-            XCTAssertEqual(Typography.nsFont(13, weight)?.familyName, "Golos Text", "\(weight)")
+            XCTAssertEqual(Typography.nsFont(13, weight)?.familyName, "Instrument Sans", "\(weight)")
         }
     }
 
@@ -42,7 +45,7 @@ final class TypographyTests: XCTestCase {
     func testLicenceShipsWithTheFont() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "OFL", withExtension: "txt", subdirectory: "Resources/Fonts"))
         let licence = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertTrue(licence.contains("Golos Text Project Authors"))
+        XCTAssertTrue(licence.contains("Instrument Sans Project Authors"))
         XCTAssertTrue(licence.contains("SIL Open Font License"))
     }
 }

@@ -33,6 +33,7 @@ struct MainWindow: View {
         split.withSidebarToggle(toggleButton, visible: columns == .detailOnly)
             .font(Typography.body)
             .modifier(NewSessionSheets(sessions: sessions))
+            .modifier(SheetBounds())
         .background(Palette.surface)
         .onChange(of: current?.messages.isEmpty) { _, empty in
             guard empty == false, let snapshotView, let vm = current, vm.summary.id == initialSelection else { return }

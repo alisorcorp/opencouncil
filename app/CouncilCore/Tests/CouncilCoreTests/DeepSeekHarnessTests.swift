@@ -14,6 +14,7 @@ final class DeepSeekHarnessTests: XCTestCase {
         XCTAssertEqual(names, ["claude", "codex", "deepseek"])
         let factory = ChatSessionFactory(paths: CouncilPaths(root: root), config: config)
         let member = try XCTUnwrap(factory.buildMembers(names, effort: "xhigh")["deepseek"])
+        XCTAssertEqual(member.label, "DeepSeek")
         XCTAssertEqual(member.backend, "dsh")
         XCTAssertEqual(member.provider, "openrouter")
         XCTAssertEqual(member.model, model)
@@ -23,6 +24,42 @@ final class DeepSeekHarnessTests: XCTestCase {
             let saved = ChatConfig.Member(backend: backend)
             XCTAssertEqual(MemberLaunchSpec(name: name, member: saved)?.backend.rawValue, backend)
         }
+    }
+
+    func testStockLabelUpdatesWithoutRewritingChatsVerdictsOrCustomNames() throws {
+        let directory = try Fixtures.tempDir("member-label")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        let old = "DeepSeek Harness"
+        let roster = try CouncilConfig.parse("""
+        [members.deepseek]
+        backend = "dsh"
+        label = "DeepSeek Harness"
+        """)
+        XCTAssertEqual(roster.members["deepseek"]?.label, "DeepSeek")
+        let chat = ChatConfig(created: "2026-12-01T12:00:00", cwd: directory.path, title: "Notes",
+                              members: ["deepseek": .init(backend: "dsh", label: old, model: model),
+                                        "custom": .init(backend: "dsh", label: "My reviewer")],
+                              order: ["deepseek", "custom"])
+        let chatData = try JSONEncoder().encode(chat)
+        try chatData.write(to: file)
+        let loaded = try ChatConfig.load(from: directory)
+        XCTAssertEqual(loaded.label(for: "deepseek"), "DeepSeek")
+        XCTAssertEqual(loaded.members["deepseek"]?.model, model)
+        XCTAssertEqual(loaded.label(for: "custom"), "My reviewer")
+        XCTAssertEqual(SessionStore.chatSummary(directory: directory)?.memberLabels["deepseek"], "DeepSeek")
+        XCTAssertEqual(try Data(contentsOf: file), chatData)
+
+        let member = RunConfig.Member(name: "deepseek", backend: "dsh", label: old, alias: "Model A", model: model)
+        let run = RunConfig(created: chat.created, questionPreview: "Compare", members: ["deepseek": member],
+                            order: ["deepseek"], moderator: member, rounds: 1, anonymous: true)
+        let runData = try JSONEncoder().encode(run)
+        try runData.write(to: file)
+        let verdict = try RunConfig.load(from: directory)
+        XCTAssertEqual(verdict.members["deepseek"]?.label, "DeepSeek")
+        XCTAssertEqual(verdict.moderator.label, "DeepSeek")
+        XCTAssertEqual(verdict.members["deepseek"]?.alias, "Model A")
+        XCTAssertEqual(try Data(contentsOf: file), runData)
     }
 
     func testLaunchAndResumeRequireTheBridgeAndRespectFakeMode() throws {

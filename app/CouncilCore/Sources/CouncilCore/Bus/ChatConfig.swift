@@ -65,7 +65,11 @@ public struct ChatConfig: Codable, Sendable, Equatable {
 
     public static func load(from directory: URL) throws -> ChatConfig {
         let data = try Data(contentsOf: directory.appendingPathComponent("config.json"))
-        return try JSONDecoder().decode(ChatConfig.self, from: data)
+        var chat = try JSONDecoder().decode(ChatConfig.self, from: data)
+        for (name, member) in chat.members where member.backend == "dsh" {
+            chat.members[name]?.label = CouncilConfig.displayLabel(member.label, backend: member.backend)
+        }
+        return chat
     }
 
     /// Older chats carried the stock Astra label even when Codex chose its own model.

@@ -158,7 +158,7 @@ public enum SessionHTML {
         main { max-width: 820px; margin: 0 auto; padding: 36px 20px 64px; }
         .top h1 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; }
         .meta { color: var(--muted); font-size: 13px; margin: 0 0 28px; overflow-wrap: anywhere; }
-        .day { text-align: center; color: var(--muted); font-size: 11.5px; letter-spacing: .06em;
+        .day { text-align: center; color: var(--muted); font-size: 11.5px;
           text-transform: uppercase; margin: 30px 0 10px; }
         .msg { margin: 14px 0; padding: 10px 16px 12px; border-left: 3px solid var(--c, var(--line));
           background: color-mix(in srgb, var(--c, var(--line)) 8%, var(--panel)); border-radius: 0 10px 10px 0; }

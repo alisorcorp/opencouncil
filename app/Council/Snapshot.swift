@@ -83,10 +83,18 @@ enum SnapshotCommand {
             let shell = await Task.detached { ShellEnvironment.resolve() }.value
             sessions = LiveSessions(launchEnvironment: MemberLaunchEnvironment.make(shell: shell, paths: paths))
         }
-        // `--view new-chat` / `new-verdict` capture a sheet on its own; sheets open in their own window and
+        // Sheet previews render on their own because sheets open in a separate window and
         // never appear in the main window's layer tree.
         let content: AnyView
         switch view {
+        case "branch":
+            guard let summary = SessionStore.chatSummary(directory: sessionDir),
+                  let messages = try? Bus(directory: sessionDir).readAll(),
+                  let point = BranchPoint(source: summary, messages: messages, index: messages.count - 1)
+            else { return 2 }
+            let config = try? ChatConfig.load(from: sessionDir)
+            content = AnyView(BranchChatSheet(point: point, sessions: SessionsModel(paths: paths),
+                                              writer: config?.writer))
         case "new-chat":
             content = AnyView(NewChatSheet(paths: paths,
                                            defaultFolder: URL(fileURLWithPath: "/Users/you/Code/app")) { _ in })

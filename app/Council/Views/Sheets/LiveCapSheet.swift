@@ -17,47 +17,44 @@ struct LiveCapSheet: View {
     let dismiss: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(LiveSessions.cap) sessions already have members running")
-                    .font(Typography.headline)
-                Text("Stop one of them to start “\(title)”. Stopping members changes nothing the session "
-                     + "has already written.")
-                    .font(Typography.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 14)
-
-            VStack(spacing: 6) {
+        SheetForm(title: "\(LiveSessions.cap) sessions running",
+                  detail: "Stop one session to start “\(title)”. Everything already written stays saved.",
+                  width: 620) {
+            SheetGroup(showsDividers: false) {
                 ForEach(sessions, id: \.id) { session in
-                    HStack(spacing: 10) {
-                        IconView(session.kind == .verdict ? .verdict : .chat, size: 18)
-                            .foregroundStyle(Palette.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(session.title).font(Typography.calloutSemibold).lineLimit(2)
+                    HStack(spacing: 12) {
+                        IconView(session.kind == .verdict ? .verdict : .chat, size: 17)
+                            .foregroundStyle(SheetStyle.detail)
+                            .frame(width: 30, height: 30)
+                            .background(SheetStyle.control, in: RoundedRectangle(cornerRadius: 7))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: session.title).lineLimit(2).help(session.title)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("\(session.kind == .verdict ? "Run" : "Chat") · \(session.members) "
-                                 + "member\(session.members == 1 ? "" : "s") · running "
-                                 + "\(Formatters.relative(session.since))")
-                                .font(Typography.caption).foregroundStyle(.secondary)
+                            Text(description(session))
+                                .font(Typography.body).foregroundStyle(SheetStyle.detail)
                         }
-                        Spacer(minLength: 8)
-                        Button("Stop and take the slot") { onTake(session.id); dismiss() }
-                            .controlSize(.small)
+                        Spacer(minLength: 0)
+                        Button("Stop and switch") { onTake(session.id); dismiss() }
+                            .buttonStyle(SheetButtonStyle(kind: .inline)).fixedSize()
+                            .accessibilityLabel("Stop \(session.title) and start \(title)")
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.hover))
+                    .sheetRow()
                 }
             }
-            .padding(.horizontal, 20)
-
+        } actions: {
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", action: dismiss)
+                    .buttonStyle(SheetButtonStyle()).keyboardShortcut(.cancelAction)
             }
-            .padding(20)
         }
-        .frame(width: 460)
-        .background(Palette.surface)
+    }
+
+    private func description(_ session: Row) -> String {
+        let type = session.kind == .verdict ? "Verdict" : "Chat"
+        let count = "\(session.members) member\(session.members == 1 ? "" : "s")"
+        return [type, count, session.since.map { "Running \(Formatters.relative($0))" }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }

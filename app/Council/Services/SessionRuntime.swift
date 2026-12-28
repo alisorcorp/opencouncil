@@ -20,6 +20,8 @@ final class SessionRuntime {
     let checks: CheckBook
     let usage: UsageRecorder
     private let branchOrigin: BranchOrigin?
+    private let branchContext: String?
+    private var openingMembers: Set<String> = []
     /// Members in config order that can run in the app (terminal backends with a launch spec).
     let members: [String]
     private(set) var hosts: [String: TerminalHost] = [:]
@@ -89,6 +91,7 @@ final class SessionRuntime {
         self.checks = checks ?? CheckBook(directory: directory)
         self.usage = UsageRecorder(directory: directory, config: config)
         self.branchOrigin = BranchOrigin.load(from: directory)
+        self.branchContext = branchOrigin?.openingContext(in: directory)
         self.members = config.order.filter { name in
             config.members[name].flatMap { MemberLaunchSpec(name: name, member: $0) } != nil
         }
@@ -351,6 +354,7 @@ final class SessionRuntime {
 
     private func seedRouter(_ history: [Message]) {
         messages = history
+        openingMembers = branchOrigin?.messageCount == history.count ? Set(members) : []
         router = ChatRouter(members: members, budget: appState.budget ?? config.budget ?? 20, history: messages,
                             independentRound: appState.independentRound, mentionRoster: config.order)
         router.directReplyMembers = Set(members.filter { config.members[$0]?.terminalBackend?.usesACP == true })
@@ -419,10 +423,14 @@ final class SessionRuntime {
             // containing the faster members' answers.
             let frozen = !independentPosts.isEmpty || router.hasIndependentQuestion(for: name)
                 || independentRound?.members.contains(name) == true
-            let text = Briefing.briefing(name: name, members: config.order, cwd: cwd.path,
-                                         resumeDirectory: !frozen && (resuming || branchOrigin != nil) ? directory : nil,
-                                         backend: config.members[name]?.terminalBackend,
-                                         writer: config.writer, branch: frozen ? nil : branchOrigin)
+            let firstGreeting = openingMembers.remove(name) != nil
+            let inherited = frozen || firstGreeting ? branchContext : nil
+            let readLive = !frozen && inherited == nil
+            let text = (inherited ?? "") + Briefing.briefing(
+                name: name, members: config.order, cwd: cwd.path,
+                resumeDirectory: readLive && (resuming || branchOrigin != nil) ? directory : nil,
+                backend: config.members[name]?.terminalBackend,
+                writer: config.writer, branch: readLive ? branchOrigin : nil)
                 + (frozen ? "\nDo not read the live log or transcript. Wait for a delivery with its own context." : "")
             performSupervisor(supervisor.send(text, to: name, upTo: messages.last?.id ?? 0, now: now,
                                               deliveryID: Self.briefingPrefix + UUID().uuidString))

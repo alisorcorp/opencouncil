@@ -2,9 +2,9 @@
 
 ![Council in dark mode, cross-checking a seating plan for a fictional planetarium night](.github/assets/screenshot.png)
 
-Talk to Claude Code, Codex, DeepSeek Harness and Gemini Neon in one macOS window. Each member has
+Talk to Claude Code, Codex, DeepSeek and Gemini Neon in one macOS window. Each member has
 its own session and tools. Claude Code and Codex use their CLI logins. Gemini uses your Google AI Pro
-account through Antigravity CLI. DeepSeek Harness uses OpenRouter, which can incur usage charges.
+account through Antigravity CLI. DeepSeek uses OpenRouter, which can incur usage charges.
 
 Send a question to everyone or use `@codex` to address one member.
 A reply budget limits how long members can talk to each other. Say "wrap it up" and they each post
@@ -22,24 +22,24 @@ Open Council is a macOS app. The [terminal client](CLI.md) runs its own roster i
 ## What’s new in v2.1
 
 - New Mac chats use **Claude Opus 5.6** and **GPT-6.3 Astra** for Claude and Codex.
-- **DeepSeek Harness** joins the council through OpenRouter and can search the web.
+- **DeepSeek** joins the council through OpenRouter and can search the web.
 - **Ask independently** gives each member the same question without including the others’ answers.
   Choose **Discuss** when you want them to compare notes.
 - **Where did we land?** asks one member for a recommendation, points of agreement and disagreement,
   changes of mind and open questions. Follow the links back to the conversation or save a decision.
 - **Challenge the consensus** asks one member for the [strongest case against the recommendation](.github/assets/challenge.png)
   and what evidence would settle it.
-- Preview who will reply as you type and fix mistyped names before sending. Use `@dsh` for DeepSeek Harness.
+- Preview who will reply as you type and fix mistyped names before sending. Address DeepSeek with `@deepseek`.
 - Search chat titles and **message text**, jump to a question on the **timeline** and **bookmark** a reply.
 - **Quote** a passage in your next message or ask another member to **cross-check** it against project
   files, web sources or their own reasoning.
 - **What changed** lets you [compare the original and revised answers](.github/assets/what-changed.png)
   after a member reconsiders a claim.
-- **Branches** let you try a different approach from any message while keeping the original chat intact.
+- **Branches** let you try a different approach from any message and
+  [invite more members](.github/assets/branch.png) with the same history.
 - Save **project decisions** with their rationale and any objections, then bring them into other chats
   for the same folder.
-- Choose **one writer and two reviewers** so one member edits project files and the other two review
-  the changes independently.
+- Choose **one writer** to edit project files while the other members review changes independently.
 - Choose a **lean Claude launch** per chat. View token counts and any costs reported by each member.
 - Connection greetings collapse into one line and members can quietly sit out a turn.
 - **Redo verdict** asks one moderator to review saved answers and keeps both verdicts.
@@ -55,7 +55,7 @@ tested against:
 |---|---|---|---|
 | Claude Code | `claude` | 2.1.269 | |
 | Codex | `codex` | codex-cli 0.154.0 | |
-| DeepSeek Harness | `dsh` | 0.2.2-rc.5 | App only. Requires Node, OpenRouter and the web search setup below |
+| DeepSeek | `dsh` | 0.2.2-rc.5 | App only. Requires Node, OpenRouter and the web search setup below |
 | Gemini Neon | `agy` | 1.6.4 | App only. Requires Node, Antigravity CLI and Google AI Pro with Neon Extra High available |
 | pi | `pi` | 0.85.1 | Runs an OpenRouter model with the same file and shell tools. Needs an API key, kept in pi's own config, and isn't in the shipped roster (see [permissions](#what-members-are-allowed-to-do)) |
 
@@ -108,13 +108,14 @@ If Git stops because you edited `council.toml`, keep your custom settings and me
 updated config before rebuilding. A fresh clone won’t include your local conversations. You can
 read an old Kimi chat without Kimi installed. To ask Kimi for another reply, keep its CLI and login.
 
-## DeepSeek Harness
+## DeepSeek
 
-Choose **DeepSeek Harness** in the member list and address it with `@deepseek` or `@dsh`. Council starts
+Choose **DeepSeek** in the member list and address it with `@deepseek`. Council starts
 `dsh --profile acp` with a bundled profile patch and checks that the harness selected
-`openrouter` and `~deepseek/deepseek-flash-latest` before sending a prompt. Leave your normal
-desktop, web and headless profiles as they are. Store `OPENROUTER_API_KEY` in DSH’s credential
-store. No key belongs in the Council folder.
+`openrouter` and `~deepseek/deepseek-flash-latest` before sending a prompt. This
+[OpenRouter alias](https://openrouter.ai/~deepseek/deepseek-flash-latest) tracks new Flash releases
+automatically. Leave your normal desktop, web and headless profiles as they are. Store
+`OPENROUTER_API_KEY` in DSH’s credential store. No key belongs in the Council folder.
 
 Council connects the `pi-web-access` MCP server to new and resumed DSH sessions. It expects
 `~/.pi/agent/npm/node_modules/pi-web-access/dist/mcp-cli.js` and uses the DSH search settings in
@@ -185,14 +186,15 @@ members. They reconnect when you send a message or request a check.
   a separate turn. Opening the panel or reading a saved check makes no model calls.
 - **What changed.** Pick a question to compare the members’ first answers with later replies. Only the
   author’s explicit reconsideration can label an answer revised, unchanged or uncertain.
-- **Branch from here.** Use the message menu to open a separate chat through that message. Bookmarks
-  and completed checks up to that point come along. Members get fresh sessions. Both chats still
-  work in the same project folder, so edits to files are shared.
+- **Branch from here.** Use the message menu to start a separate chat through that message. Keep
+  the current group or select others under **Add members**. Everyone starts a fresh session
+  with the same history. Bookmarks and completed checks through that point come along. If the
+  original chat has one writer, new members join as reviewers. Both chats still share project files.
 - **Project decisions.** Save a decision, its rationale and objections from the message menu. Use
   ⇧⌘D in another chat for the same folder to select decisions, preview them and add them to your
   unsent draft. The app stores them locally in `~/Library/Application Support/Council/Decisions`.
-- **One writer, two reviewers.** Select three members in **New chat** and choose a single writer under
-  **Who can edit files**. A gold pencil marks the writer. After the writer posts, use **Review file
+- **One writer.** Select at least two members in **New chat** and choose a single writer under
+  **Who can edit files**. A pencil marks the writer. After the writer posts, use **Review file
   changes** to ask the reviewers to inspect the project independently. The file restrictions apply to
   reviewers launched by Council.app. Launching tools separately in a terminal uses their own settings.
 - **Lean Claude launch.** Turn this on in **New chat** or in the chat menu while members are stopped.
@@ -212,7 +214,7 @@ Members get file and shell tools in the folder you chose. Check each member’s 
 |---|---|---|
 | Claude Code | `--permission-mode acceptEdits --allowedTools WebSearch WebFetch` | Takes its file edits, looks things up, asks before running commands |
 | Codex | `--sandbox workspace-write -a on-request` | Writes stay inside your folder, asks when it wants more |
-| DeepSeek Harness | `workspace-write` | DSH asks for approval when needed. Web search uses the connected MCP server. |
+| DeepSeek | `workspace-write` | DSH asks for approval when needed. Web search uses the connected MCP server. |
 | Gemini Neon | Antigravity CLI defaults | Antigravity handles tools and sends approval requests to the member's terminal. |
 
 Council posts the final answers from DeepSeek and Gemini on their behalf. If either asks to run
@@ -271,5 +273,5 @@ node --test app/Tools/integration/*-council.test.mjs
 
 MIT. See [LICENSE](LICENSE).
 
-Council bundles [Golos Text](https://github.com/google/fonts/tree/main/ofl/golostext)
+Council bundles [Instrument Sans](https://github.com/google/fonts/tree/main/ofl/instrumentsans)
 and its [SIL Open Font License](app/Resources/Fonts/OFL.txt).

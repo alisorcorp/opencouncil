@@ -15,6 +15,13 @@ Older state files default to normal launch and no held question. Search reads lo
 files on demand. Results carry message anchors or verdict round and member IDs. A chat validates the
 anchor after replay, reveals the target if collapsed and scrolls once the viewport is ready.
 
+Branches preserve the original member records and append selected names in roster order.
+Only those additions take their launch settings from the current configuration. Each branch
+keeps a fixed `branch-history.md` alongside its live transcript. The opening briefing includes
+short histories directly. For long histories or messages with terminal control characters,
+it asks members to read the fixed file. This keeps a late member's opening context separate
+from replies already in flight, including during an independent question.
+
 The transcript and its summary share one lazy vertical stack. Each log row has a stable container,
 including hidden notes. Textual measures prose on the first pass. Keeping a separately measured tail
 or inserting empty text before parsing can make SwiftUI recycle rows repeatedly during a scroll.
@@ -26,6 +33,8 @@ app/build.sh run              # build and open Council.app
 app/build.sh install [dir]    # build Release and install to /Applications, or a directory you name
 app/build.sh snapshot chats/<dir> out.png [w h] [--dark] [--live] [--terminal <member>] [--chrome]
 app/build.sh snapshot chats/<dir> out.png --dark --view summary    # or challenge, for an existing report
+app/build.sh snapshot chats/<dir> out.png 620 790 --dark --view branch
+app/build.sh snapshot chats/<dir> out.png 720 1120 --dark --view new-chat
 app/build.sh drive chats/<dir> "<message>" [--timeout s] [--to a,b] [--resume]
 app/build.sh ask runs/<dir> [--timeout s] [--retry-moderator]
 ```
@@ -40,7 +49,7 @@ members" banner or by sending the first message. Each gets `COUNCIL_CHAT` and `C
 so `council post` can't post as somebody else.
 
 The app tails `events.jsonl` to know when a member started, took the prompt, ran a tool, finished, or
-needs a person. Most CLIs append events through `council event` hooks. DeepSeek Harness and
+needs a person. Most CLIs append events through `council event` hooks. DeepSeek and
 Antigravity CLI report them over the Agent Client Protocol (ACP). Their shared adapter writes
 the events directly. `EventNormalizer`
 translates the different payload formats for the supervisor.
@@ -60,7 +69,7 @@ Some members need extra setup.
   separates the session files, but the new home cannot resume an ID from the original home.
   Any future opt-in should keep each chat on the home it started with and let the user sign in
   to the new home separately. Council's own transcript stays in the chat directory.
-- **DeepSeek Harness** runs through `app/Resources/dsh-council.mjs`. The adapter starts the ACP
+- **DeepSeek** runs through `app/Resources/dsh-council.mjs`. The adapter starts the ACP
   profile with `dsh-openrouter.yml`, registers the web search server on both new and resumed sessions,
   and checks the selected provider and model before announcing readiness.
 - **Gemini Neon** runs through `app/Resources/agy-council.mjs` and the signed-in Antigravity CLI.
@@ -203,8 +212,10 @@ The test host never touches the council folder, for the same reason.
 
 ## Design
 
-Council registers the bundled Golos Text variable font in `app/Resources/Fonts` through
-`ATSApplicationFontsPath`. The terminal and fenced code stay monospaced.
+Council registers the bundled Instrument Sans variable fonts in `app/Resources/Fonts` through
+`ATSApplicationFontsPath`. Use the font’s own spacing. The terminal and fenced code stay monospaced.
 
-The palette is indigo `#3D348B`, periwinkle `#7678ED`, amber `#F7B801`, orange `#F18701` and vermilion `#F35B04`,
-on a `#0B0B0F` canvas in the dark.
+`Palette` defines the light and dark reading surfaces, mint actions and yellow user messages.
+`Views/Sheets/SheetStyle.swift` defines the shared form layout and controls. Short forms fit their
+contents. Long forms scroll above a fixed action row. `SessionFields.swift` shares the folder,
+name and member controls across chat, branch and verdict sheets.

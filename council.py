@@ -162,7 +162,7 @@ model = "gpt-6.3-astra"
 
 [app.members.deepseek]
 backend = "dsh"
-label = "DeepSeek Harness"
+label = "DeepSeek"
 provider = "openrouter"
 model = "~deepseek/deepseek-flash-latest"
 

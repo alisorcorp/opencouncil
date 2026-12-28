@@ -18,20 +18,31 @@ public struct BranchPoint: Identifiable, Sendable {
     }
 
     public enum BranchError: Error, LocalizedError, Equatable {
-        case emptyTitle, sourceChanged
+        case emptyTitle, sourceChanged, rosterChanged
 
         public var errorDescription: String? {
             switch self {
             case .emptyTitle: return "Give this branch a name."
             case .sourceChanged: return "The original chat changed. Reopen it and choose the message again."
+            case .rosterChanged: return "The available members changed. Reopen the branch sheet and choose again."
             }
+        }
+    }
+
+    /// A saved member owns its handle, even if today's roster uses a different model for it.
+    public func availableAdditions(in roster: CouncilConfig) -> [CouncilConfig.Member] {
+        var taken = ChatSessionFactory.reserved
+        for name in source.memberOrder + Array(source.memberLabels.keys) { taken.insert(name.lowercased()) }
+        return roster.orderedMembers.filter { member in
+            member.isAvailable && !member.name.isEmpty && taken.insert(member.name.lowercased()).inserted
         }
     }
 
     /// Publish a complete chat in a single rename. No runtime, locks, drafts, CLI sessions or
     /// read cursors from the parent carry over. Leave the CLI's shared current link untouched.
     @discardableResult
-    public func create(title: String, in paths: CouncilPaths, now: Date = Date()) throws -> URL {
+    public func create(title: String, in paths: CouncilPaths, adding selected: Set<String> = [],
+                       now: Date = Date()) throws -> URL {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw BranchError.emptyTitle }
         let parent = source.directory
@@ -39,6 +50,16 @@ public struct BranchPoint: Identifiable, Sendable {
         else { throw BranchError.sourceChanged }
         var config = try ChatConfig.load(from: parent)
         guard MessageTime.parse(config.created) == source.created else { throw BranchError.sourceChanged }
+        if !selected.isEmpty {
+            let roster = try CouncilConfig.load(from: paths.configFile)
+            let names = availableAdditions(in: roster).map(\.name).filter(selected.contains)
+            guard names.count == selected.count, config.order == source.memberOrder,
+                  Set(config.members.keys) == Set(source.memberLabels.keys) else { throw BranchError.rosterChanged }
+            let factory = ChatSessionFactory(paths: paths, config: roster)
+            let additions = factory.buildMembers(names, effort: config.effort ?? roster.chat.effort)
+            try config.members.merge(additions) { _, _ in throw BranchError.rosterChanged }
+            config.order.append(contentsOf: names)
+        }
         let origin = try BranchOrigin(directory: parent, config: config, messageCount: messageCount)
         let history = try verifiedHistory()
         let state = SessionAppState.load(from: parent)
@@ -65,6 +86,9 @@ public struct BranchPoint: Identifiable, Sendable {
         try history.write(to: Bus(directory: staging).logURL)
         let copied = Array(prefix)
         try Transcript.write(config: config, messages: copied, to: staging)
+        // transcript.md changes as soon as anyone posts. Preserve the selected boundary for late arrivals.
+        try fm.copyItem(at: staging.appendingPathComponent("transcript.md"),
+                        to: staging.appendingPathComponent(BranchOrigin.historyFileName))
         try SessionAppState.update(in: staging) {
             $0.leanClaude = state.leanClaude
             $0.lastSeenId = copied.lazy.map(\.id).max()

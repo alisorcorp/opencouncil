@@ -12,6 +12,7 @@ struct NewVerdictSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var question = ""
+    @FocusState private var editingQuestion: Bool
     @State private var folder: URL
     @State private var selected: Set<String> = []
     @State private var moderator = ""
@@ -31,117 +32,90 @@ struct NewVerdictSheet: View {
     /// The moderator merges the answers; it does not have to be at the table, but it does need a terminal.
     private var moderators: [CouncilConfig.Member] { members.filter(\.isAvailable) }
     private var canCreate: Bool {
-        !question.trimmingCharacters(in: .whitespaces).isEmpty && selected.count >= 2 && !moderator.isEmpty
-    }
-    /// The working folder holds the config and hook code — a caution, not a block (see NewChatSheet).
-    private var folderExposesCouncil: Bool {
-        paths.exposesCouncilRoot(folder) || CouncilPaths.holdsConfig(folder)
+        !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selected.count >= 2 && !moderator.isEmpty
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Ask the council").font(Typography.font(19, .bold))
-                .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 14)
+        SheetForm(title: "Ask the council",
+                  detail: "Members answer independently. The moderator combines their answers into a verdict.",
+                  error: error) {
+            VStack(alignment: .leading, spacing: SheetStyle.fieldGap) {
+                HStack {
+                    Text("Question").font(SheetStyle.section).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button(action: pickFiles) { Label("Attach…", systemImage: "paperclip") }
+                        .buttonStyle(SheetButtonStyle()).fixedSize()
+                        .accessibilityLabel("Attach files")
+                }
+                .padding(.horizontal, SheetStyle.inset)
+                TextField("Question", text: $question,
+                          prompt: Text("What should the council decide?").foregroundColor(SheetStyle.detail),
+                          axis: .vertical)
+                    .labelsHidden().textFieldStyle(.plain)
+                    .lineLimit(5...10)
+                    .focused($editingQuestion)
+                    .defaultFocus($editingQuestion, true)
+                    .padding(SheetStyle.inset)
+                    .sheetPanel(focused: editingQuestion)
+                filesAndFolder
+            }
 
-            Form {
-                Section {
-                    // The label is hidden so the field spans the row: a question is a paragraph, not a
-                    // one-line value sitting to the right of its name.
-                    TextField("Question", text: $question, prompt: Text("What should the council decide?"),
-                              axis: .vertical)
-                        .labelsHidden()
-                        .lineLimit(3...8)
-                    LabeledContent("Folder") {
-                        HStack(spacing: 8) {
-                            Text(folder.path).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Choose…", action: pickFolder)
-                        }
-                    }
-                    if folderExposesCouncil {
-                        Label("This is the Council app's own folder. Members will have file and shell tools over "
-                              + "council.toml and the hook scripts. Fine if you mean to work on Council itself; "
-                              + "otherwise choose your project's folder.", systemImage: "exclamationmark.triangle")
-                            .font(Typography.caption).foregroundStyle(Palette.vermilion)
+            SheetGroup(title: "Members", detail: "Choose at least two members to answer your question.",
+                       trailing: "\(selected.count) of \(members.count) selected") {
+                MemberChoices(members: members, selected: $selected)
+            }
+
+            SheetGroup(title: "Verdict settings") {
+                SheetPicker(label: "Moderator", value: config?.members[moderator]?.label ?? "Unavailable",
+                            selection: $moderator) {
+                    ForEach(moderators) { Text($0.label).tag($0.name) }
+                }
+                .disabled(moderators.isEmpty)
+                SheetStepper(label: "Rounds", value: $rounds, range: 1...4)
+                    .help("Extra rounds let members critique each other’s answers and revise.")
+                Toggle(isOn: $anonymous) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Anonymous answers")
+                        Text(anonymous
+                             ? "Members and the moderator see aliases. You see who wrote each answer."
+                             : "Hide member names from each other and the moderator.")
+                            .font(Typography.body).foregroundStyle(SheetStyle.detail)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                } footer: {
-                    // Claude Code asks whether you trust a folder the first time it runs in one, and answers
-                    // "No, exit" by default — a run given a folder of its own would stop on that every time.
-                    Text("Members answer independently. Choose a familiar folder to avoid first-time trust prompts.")
-                        .font(Typography.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-
-                Section("Members") {
-                    ForEach(members) { member in
-                        MemberToggle(member: member, isOn: Binding(
-                            get: { selected.contains(member.name) },
-                            set: { on in
-                                if on { selected.insert(member.name) } else { selected.remove(member.name) }
-                            }))
-                    }
-                    if members.isEmpty { Text("No members in council.toml").foregroundStyle(.secondary) }
-                }
-
-                Section {
-                    Picker("Moderator", selection: $moderator) {
-                        ForEach(moderators) { Text($0.label).tag($0.name) }
-                    }
-                    Stepper("Rounds: \(rounds)", value: $rounds, in: 1...4)
-                    Toggle("Anonymous", isOn: $anonymous)
-                } footer: {
-                    Text(anonymous
-                         ? "Members and the moderator see “Model A”, “Model B”… You see the real names, and the "
-                           + "verdict ends with who was who."
-                         : "More than one round lets members critique each other's answers and revise.")
-                        .font(Typography.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Section("Attachments") {
-                    ForEach(attachments, id: \.self) { url in
-                        HStack {
-                            IconView(.question, size: 14).foregroundStyle(.secondary)
-                            Text(url.lastPathComponent).lineLimit(1).truncationMode(.head)
-                            Spacer()
-                            Button("Remove") { attachments.removeAll { $0 == url } }
-                                .buttonStyle(.link).font(Typography.caption)
-                        }
-                    }
-                    Button("Add file…", action: pickFiles)
-                }
+                .toggleStyle(SheetToggleStyle())
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-
-            if let error {
-                Text(error).font(Typography.callout).foregroundStyle(Palette.vermilion)
-                    .padding(.horizontal, 22).padding(.bottom, 6)
-            }
-
-            HStack {
-                Text(summary).font(Typography.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction)
-                Button("Ask the council", action: create)
-                    .buttonStyle(MintButtonStyle())
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canCreate)
-            }
-            .padding(.horizontal, 22).padding(.vertical, 16)
+        } actions: {
+            SheetActions(title: "Ask the council", summary: summary, disabled: !canCreate, action: create)
         }
-        .frame(width: 560, height: min(710, (NSScreen.main?.visibleFrame.height ?? 800) - 96))
-        .font(Typography.body)
-        .background(Palette.surface)
-        .tint(Palette.accent)
         .onAppear(perform: load)
     }
 
+    private var filesAndFolder: some View {
+        SheetGroup {
+            ForEach(attachments, id: \.self) { url in
+                HStack(spacing: 10) {
+                    Image(systemName: "doc").foregroundStyle(SheetStyle.detail)
+                    Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle).help(url.path)
+                    Spacer()
+                    Button { attachments.removeAll { $0 == url } } label: { Image(systemName: "xmark") }
+                        .buttonStyle(QuietButtonStyle()).help("Remove attachment")
+                        .accessibilityLabel("Remove \(url.lastPathComponent)")
+                }
+                .sheetRow()
+            }
+            SheetFolder(paths: paths, folder: $folder)
+                .help("Choose a familiar folder to avoid first-time trust prompts.")
+        }
+    }
+
     private var summary: String {
-        guard canCreate else { return "Write a question and pick at least two members." }
+        if selected.count < 2 { return "Pick at least two members." }
+        if moderator.isEmpty { return "Choose a moderator." }
+        guard canCreate else { return "Enter a question to get started." }
         let n = selected.count
-        return "\(n) members · \(rounds) round\(rounds == 1 ? "" : "s") · they start answering straight away"
+        return "\(n) members · \(rounds) round\(rounds == 1 ? "" : "s") · starts immediately"
     }
 
     private func load() {
@@ -168,16 +142,6 @@ struct NewVerdictSheet: View {
         }
     }
 
-    private func pickFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = folder
-        panel.prompt = "Use folder"
-        if panel.runModal() == .OK, let url = panel.url { folder = url }
-    }
-
     private func pickFiles() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -190,7 +154,7 @@ struct NewVerdictSheet: View {
     }
 
     private func create() {
-        guard let config else { return }
+        guard canCreate, let config else { return }
         do {
             let factory = RunFactory(paths: paths, config: config)
             let order = config.memberOrder.filter { selected.contains($0) }

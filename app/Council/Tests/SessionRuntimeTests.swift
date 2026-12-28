@@ -48,6 +48,67 @@ final class SessionRuntimeTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstIndependentQuestionGivesLateNewcomerOnlyTheInheritedHistory() async throws {
+        let fixture = try chat()
+        let paths = CouncilPaths(root: fixture.directory)
+        try """
+        [members.c]
+        backend = "codex"
+        [members.gemini]
+        backend = "agy"
+        provider = "google-ai-pro"
+        model = "gemini-4-neon-xhigh"
+        """.write(to: paths.configFile, atomically: true, encoding: .utf8)
+        let roster = try CouncilConfig.load(from: paths.configFile)
+        let parent = try ChatSessionFactory(paths: paths, config: roster)
+            .create(title: "Parent", members: ["c"], cwd: fixture.directory)
+        let bus = Bus(directory: parent)
+        try bus.append(sender: "user", text: "Keep the cobalt ticket.", members: ["c"])
+        try bus.append(sender: "c", text: "Train at noon.", members: ["c"])
+        try bus.append(sender: "user", text: "Later in the parent", members: ["c"])
+        let choice = try XCTUnwrap(BranchPoint(source: XCTUnwrap(SessionStore.chatSummary(directory: parent)),
+                                               messages: bus.readAll(), index: 1))
+        let dir = try choice.create(title: "With a second opinion", in: paths, adding: ["gemini"])
+        let rt = SessionRuntime(id: dir.lastPathComponent, directory: dir, config: try ChatConfig.load(from: dir))
+        let ledger = DeliveryLedger(directory: dir)
+        let terminal = paths.root.appendingPathComponent("quiet")
+        try "#!/bin/sh\nexec /bin/cat >/dev/null\n".write(to: terminal, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: terminal.path)
+        var env = environment
+        env.tools.redirectTerminalBackends(to: terminal)
+        rt.start(environment: env)
+        defer { rt.stop() }
+        XCTAssertTrue(rt.problems.isEmpty)
+        XCTAssertEqual(rt.members, ["c", "gemini"])
+        try rt.post("Which route?", independently: true)
+        for (name, backend) in [("c", "codex"), ("gemini", "agy")] {
+            try hook("SessionStart", in: dir, id: name, member: name, backend: backend)
+            try await waitUntil { rt.hasDeliveryInFlight(for: name) }
+            let greeting = try XCTUnwrap(ledger.open().first { $0.member == name }?.text)
+            XCTAssertTrue(greeting.contains("Keep the cobalt ticket."))
+            XCTAssertTrue(greeting.contains("Train at noon."))
+            XCTAssertFalse(greeting.contains("Later in the parent"))
+            XCTAssertFalse(greeting.contains("transcript.md"))
+            XCTAssertFalse(greeting.contains("My private answer"))
+            XCTAssertEqual(greeting.contains("Council posts your final answer automatically"), name == "gemini")
+            func finish(_ text: String) throws {
+                try hook("UserPromptSubmit", in: dir, id: name, member: name, backend: backend)
+                try rt.post(text, as: name)
+                try hook("Stop", in: dir, id: name, member: name, backend: backend)
+            }
+            try finish("Ready")
+            try await waitUntil { ledger.open().contains { $0.member == name && $0.id.hasPrefix("independent-") } }
+            let question = try XCTUnwrap(ledger.open().first { $0.member == name }?.text)
+            XCTAssertTrue(question.contains("Which route?"))
+            XCTAssertFalse(question.contains("My private answer"))
+            try finish("My private answer from \(name)")
+            try await waitUntil { rt.independentRound?.waiting.contains(name) == false }
+        }
+        XCTAssertEqual(rt.independentRound?.replies.count, 2)
+        XCTAssertEqual(try bus.readAll().count, 3)
+    }
+
+    @MainActor
     func testIndependentQuestionWaitsForLateBriefingAndOnlyDiscussSharesReplies() async throws {
         let fixture = try chat()
         let dir = fixture.directory

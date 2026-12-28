@@ -204,33 +204,36 @@ struct BudgetPopover: View {
     @State var value: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Replies per member").font(Typography.calloutSemibold)
-            Text("How many times each member may answer the others before you speak again. Typing "
-                 + "/budget 20 in the chat does the same thing.")
-                .font(Typography.caption).foregroundStyle(.secondary).frame(width: 240, alignment: .leading)
-            Stepper("\(value)", value: $value, in: 1...999)
-                .onChange(of: value) { _, n in vm.setBudget(n) }
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Reply budget").font(Typography.font(18, .medium)).accessibilityAddTraits(.isHeader)
+            Text("How often each member can reply to others before your next message.")
+                .font(Typography.body).foregroundStyle(SheetStyle.detail)
+                .fixedSize(horizontal: false, vertical: true)
+            SheetGroup {
+                SheetStepper(label: "Replies per member", value: $value, range: 1...999)
+                    .onChange(of: value) { _, n in vm.setBudget(n) }
+            }
+            Text("You can also type /budget \(value) in chat.")
+                .font(Typography.callout).foregroundStyle(SheetStyle.detail)
         }
-        .padding(14)
+        .padding(24).frame(width: 342)
+        .sheetSurface()
     }
 }
 
 struct MentionChoice: Identifiable {
     let agent: AgentInfo
-    let handle: String
+    var handle: String { agent.name }
     var id: String { agent.id }
 
     static func matches(_ prefix: String, in agents: [AgentInfo]) -> [Self] {
         guard !["all", "everyone", Message.userSender].contains(prefix) else { return [] }
         let alias = Mentions.resolve("dsh", members: agents.map(\.name))
         let choices = agents.compactMap { agent -> Self? in
-            if agent.name == alias, prefix == "ds" || prefix == "dsh" {
-                return Self(agent: agent, handle: "dsh")
-            }
-            guard prefix.isEmpty || agent.name.lowercased().hasPrefix(prefix)
+            let matchesAlias = agent.name == alias && (prefix == "ds" || prefix == "dsh")
+            guard prefix.isEmpty || matchesAlias || agent.name.lowercased().hasPrefix(prefix)
                     || agent.label.lowercased().hasPrefix(prefix) else { return nil }
-            return Self(agent: agent, handle: agent.name)
+            return Self(agent: agent)
         }
         // Return on an exact handle must never replace it with a different
         // member whose longer name or display label happens to start the same way.

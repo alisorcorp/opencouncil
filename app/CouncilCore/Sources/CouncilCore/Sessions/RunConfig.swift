@@ -62,7 +62,17 @@ public struct RunConfig: Codable, Sendable, Equatable {
 
     public static func load(from directory: URL) throws -> RunConfig {
         let data = try Data(contentsOf: directory.appendingPathComponent("config.json"))
-        return try JSONDecoder().decode(RunConfig.self, from: data)
+        var run = try JSONDecoder().decode(RunConfig.self, from: data)
+        func refresh(_ member: inout Member) {
+            member.label = CouncilConfig.displayLabel(member.label, backend: member.backend)
+            member.alias = CouncilConfig.displayLabel(member.alias, backend: member.backend)
+        }
+        for (name, var member) in run.members where member.backend == "dsh" {
+            refresh(&member)
+            run.members[name] = member
+        }
+        refresh(&run.moderator)
+        return run
     }
 }
 

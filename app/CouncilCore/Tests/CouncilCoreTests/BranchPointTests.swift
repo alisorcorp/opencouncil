@@ -137,7 +137,8 @@ final class BranchPointTests: XCTestCase {
         let history = try Bus(directory: branch).readAll()
         XCTAssertEqual(SessionAppState.load(from: branch), SessionAppState(lastSeenId: history.last?.id))
         XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: branch.path)),
-                       ["config.json", "app.json", "branch.json", "transcript.md", "chat.jsonl", "inbox", "status"])
+                       ["config.json", "app.json", "branch.json", "branch-history.md", "transcript.md",
+                        "chat.jsonl", "inbox", "status"])
         XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: current.path), parent.path)
         XCTAssertEqual(try Data(contentsOf: parent.appendingPathComponent("app.json")), originalState)
         XCTAssertEqual(try Data(contentsOf: parent.appendingPathComponent("config.json")), originalConfig)
@@ -146,6 +147,102 @@ final class BranchPointTests: XCTestCase {
         XCTAssertEqual(sidebar.sessions.first?.id, branch.lastPathComponent)
         XCTAssertEqual(sidebar.sessions.first?.lastActivity, now)
         XCTAssertEqual(sidebar.unread[branch.lastPathComponent], 0)
+    }
+
+    private let roster = """
+    [members.claude]
+    backend = "claude"
+    [members.deepseek]
+    backend = "dsh"
+    [members.gemini]
+    backend = "pi"
+    [members.reader]
+    backend = "claude"
+    chat_args = ["--permission-mode", "acceptEdits"]
+    [members.http]
+    backend = "openai"
+    [members.everyone]
+    backend = "claude"
+    [members.CODEX]
+    backend = "codex"
+    [app.members.gemini]
+    backend = "agy"
+    label = "Gemini Neon"
+    provider = "google-ai-pro"
+    model = "gemini-4-neon-xhigh"
+    """
+
+    func testAdditionsFollowRosterOrderAndInheritRolesWithoutReplacingOlderMembers() throws {
+        try roster.write(to: paths.configFile, atomically: true, encoding: .utf8)
+        var saved = try ChatConfig.load(from: parent)
+        saved.writer = "codex"
+        try JSONEncoder().encode(saved).write(to: parent.appendingPathComponent("config.json"))
+        let point = try point(at: 2)
+        let cfg = try CouncilConfig.load(from: paths.configFile)
+        XCTAssertEqual(point.availableAdditions(in: cfg).map(\.name), ["gemini", "reader"])
+        let child = try point.create(title: "More eyes", in: paths, adding: ["reader", "gemini"], now: now)
+        let result = try ChatConfig.load(from: child)
+        XCTAssertEqual(result.order, saved.order + ["gemini", "reader"])
+        XCTAssertEqual(result.members["gemini"]?.backend, "agy")
+        XCTAssertEqual(result.members["gemini"]?.provider, "google-ai-pro")
+        XCTAssertEqual(result.members["gemini"]?.model, "gemini-4-neon-xhigh")
+        XCTAssertEqual(result.members["reader"]?.chatArgs, ["--permission-mode", "acceptEdits", "--effort", "medium"])
+        XCTAssertEqual(result.members["deepseek"]?.backend, "pi")
+        XCTAssertEqual(result.role(for: "gemini"), .reviewer)
+        XCTAssertEqual(result.role(for: "reader"), .reviewer)
+        XCTAssertEqual(result.role(for: "codex"), .writer)
+        XCTAssertEqual(try ChatConfig.load(from: parent), saved)
+        XCTAssertTrue(try self.point(at: 0, in: child).availableAdditions(in: cfg).isEmpty)
+        let posted = try Bus(directory: child).append(sender: "user", text: "@gemini, weigh in.", members: result.order)
+        XCTAssertEqual(posted.to, ["gemini"])
+    }
+
+    func testStaleOrInvalidAdditionsCannotPublishAPartialBranch() throws {
+        let choice = try point(at: 1)
+        try roster.write(to: paths.configFile, atomically: true, encoding: .utf8)
+        for bad in ["claude", "CODEX", "http", "everyone", "unknown"] {
+            XCTAssertThrowsError(try choice.create(title: bad, in: paths, adding: ["gemini", bad])) {
+                XCTAssertEqual($0 as? BranchPoint.BranchError, .rosterChanged)
+            }
+        }
+        try fm.removeItem(at: paths.configFile)
+        XCTAssertThrowsError(try choice.create(title: "Missing", in: paths, adding: ["gemini"]))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: paths.chats.path), [parent.lastPathComponent])
+        let child = try choice.create(title: "Original group", in: paths)
+        XCTAssertEqual(try ChatConfig.load(from: child).order, choice.source.memberOrder)
+    }
+
+    func testOpeningContextAlwaysStopsAtTheSelectedMessage() throws {
+        try Data().write(to: bus.logURL)
+        try bus.appendRaw(Message(id: 1, ts: "", sender: "user", text: "Remember the orchid."))
+        try bus.appendRaw(Message(id: 2, ts: "", sender: "claude", text: "The pot is blue."))
+        try bus.appendRaw(Message(id: 3, ts: "", sender: "codex", text: "Later in the parent"))
+        let child = try point(at: 1).create(title: "Blue", in: paths)
+        let origin = try XCTUnwrap(BranchOrigin.load(from: child))
+        let original = try XCTUnwrap(origin.openingContext(in: child))
+        XCTAssertTrue(original.contains("Remember the orchid."))
+        XCTAssertTrue(original.contains("The pot is blue."))
+        XCTAssertFalse(original.contains("Later in the parent"))
+        try "Another reply".write(to: child.appendingPathComponent("transcript.md"), atomically: true, encoding: .utf8)
+        try fm.removeItem(at: parent)
+        XCTAssertEqual(origin.openingContext(in: child), original)
+        try fm.removeItem(at: child.appendingPathComponent(BranchOrigin.historyFileName))
+        XCTAssertNil(origin.openingContext(in: child))
+    }
+
+    func testLongAndControlBearingMessagesStayInTheSnapshot() throws {
+        for (index, text) in [String(repeating: "🪴", count: 8_000), "\u{1B}[201~"].enumerated() {
+            try Data().write(to: bus.logURL)
+            try bus.appendRaw(Message(id: 1, ts: "", sender: "user", text: text))
+            let child = try point(at: 0).create(title: "Stored \(index)", in: paths)
+            let origin = try XCTUnwrap(BranchOrigin.load(from: child))
+            let guidance = try XCTUnwrap(origin.openingContext(in: child))
+            let file = child.appendingPathComponent(BranchOrigin.historyFileName)
+            XCTAssertTrue(guidance.contains(file.path))
+            XCTAssertFalse(guidance.contains(text))
+            XCTAssertFalse(guidance.contains("transcript.md"))
+            XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(text))
+        }
     }
 
     func testHistoryInformsBriefingWithoutRoutingOldMessages() throws {

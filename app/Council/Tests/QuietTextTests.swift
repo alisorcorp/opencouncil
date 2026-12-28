@@ -37,6 +37,21 @@ final class QuietTextTests: XCTestCase {
         return ratio
     }
 
+    func testSheetDetailsAndControlsKeepTheirContrastInBothAppearances() {
+        for dark in [false, true] {
+            for background in [SheetStyle.background, SheetStyle.panel, SheetStyle.control] {
+                for text in [Palette.ink, SheetStyle.detail, SheetStyle.warning] {
+                    XCTAssertGreaterThanOrEqual(contrast(text, on: background, dark: dark), 4.5)
+                }
+            }
+            XCTAssertGreaterThanOrEqual(contrast(.white, on: SheetStyle.inlineAction, dark: dark), 4.5)
+            for track in [SheetStyle.onTrack, SheetStyle.offTrack] {
+                XCTAssertGreaterThanOrEqual(contrast(track, on: SheetStyle.panel, dark: dark), 3)
+                XCTAssertGreaterThanOrEqual(contrast(.white, on: track, dark: dark), 3)
+            }
+        }
+    }
+
     func testQuestionsHaveDarkTextAndLinksOnGoldInBothAppearances() {
         XCTAssertEqual(Palette.user, Color(hex: 0xE5B900))
         for dark in [false, true] {

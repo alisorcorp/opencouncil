@@ -102,6 +102,11 @@ public struct CouncilConfig: Sendable, Equatable {
 
     public var orderedMembers: [Member] { memberOrder.compactMap { members[$0] } }
 
+    /// Update the stock display name in memory while preserving custom names and saved routes.
+    static func displayLabel(_ label: String?, backend: String?) -> String? {
+        backend == "dsh" && label == "DeepSeek Harness" ? "DeepSeek" : label
+    }
+
     public enum LoadError: Error, LocalizedError, Equatable {
         case fileMissing(URL)
         case noMembers(URL)
@@ -147,7 +152,8 @@ public struct CouncilConfig: Sendable, Equatable {
         }
         for (name, m) in appMembers {
             members[name] = Member(name: name, backend: Backend(rawValue: m.backend ?? ""), backendName: m.backend ?? "",
-                                   label: m.label, model: m.model ?? "", provider: m.provider, chatArgs: m.chat_args)
+                                   label: displayLabel(m.label, backend: m.backend), model: m.model ?? "",
+                                   provider: m.provider, chatArgs: m.chat_args)
         }
         // Keep app-only choices out of the shared CLI and game rosters. Ignore a broken
         // replacement rather than removing a working member from the picker.

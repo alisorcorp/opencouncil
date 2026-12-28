@@ -122,12 +122,13 @@ final class ComposerRoutingTests: XCTestCase {
     }
 
     @MainActor
-    func testPickerAndTranscriptKeepAliasAndAvoidCollisions() throws {
+    func testPickerInsertsCanonicalHandleAndTranscriptKeepsOriginalSpelling() throws {
         let vm = try chat()
         defer { vm.close() }
         var agents = vm.agents
-        XCTAssertEqual(MentionChoice.matches("dsh", in: agents).map(\.agent.name), ["deepseek"])
-        XCTAssertEqual(MentionChoice.matches("ds", in: agents).map(\.handle), ["dsh"])
+        for query in ["ds", "dsh", "deep", "deepseek"] {
+            XCTAssertEqual(MentionChoice.matches(query, in: agents).map(\.handle), ["deepseek"])
+        }
         let text = "@DsH, see `try @dsh`\n> @dsh"
         XCTAssertEqual(MentionMarkup.apply(to: text, members: agents.map(\.name)),
                        "**[@DsH](council://deepseek)**, see `try @dsh`\n> @dsh")
