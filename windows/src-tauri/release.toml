@@ -1,0 +1,3 @@
+# Keep the build machine's user and checkout paths out of shipped diagnostics.
+[profile.release]
+trim-paths = "all"

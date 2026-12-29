@@ -1,0 +1,35 @@
+{
+  "name": "opencouncil-windows",
+  "private": true,
+  "version": "2.1.4",
+  "type": "module",
+  "scripts": {
+    "assets": "node scripts/assets.mjs",
+    "postinstall": "npm run assets",
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "check": "vue-tsc --noEmit",
+    "build": "npm run assets && npm run check && vite build",
+    "test": "vitest run",
+    "test:windows": "tauri build --no-bundle --config tests/tauri.ui.json -- --locked && node tests/windows-smoke.mjs",
+    "tauri": "tauri",
+    "desktop": "tauri dev",
+    "package": "tauri build --bundles nsis -- --locked --config release.toml"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.8.0",
+    "dompurify": "^3.3.0",
+    "lucide-vue-next": "^0.562.0",
+    "marked": "^17.0.0",
+    "vue": "^3.5.22"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/node": "^24.0.0",
+    "@vitejs/plugin-vue": "^6.0.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.0",
+    "vitest": "^4.0.0",
+    "vue-tsc": "^3.1.0"
+  }
+}

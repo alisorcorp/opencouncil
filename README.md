@@ -2,7 +2,7 @@
 
 ![Council in dark mode, cross-checking a seating plan for a fictional planetarium night](.github/assets/screenshot.png)
 
-Talk to Claude Code, Codex, DeepSeek and Gemini Neon in one macOS window. Each member has
+Talk to Claude Code, Codex, DeepSeek and Gemini Neon in one window on macOS or Windows. Each member has
 its own session and tools. Claude Code and Codex use their CLI logins. Gemini uses your Google AI Pro
 account through Antigravity CLI. DeepSeek uses OpenRouter, which can incur usage charges.
 
@@ -13,8 +13,11 @@ a closing position.
 There's a second mode for when you want opinions rather than a conversation: a verdict asks every member the
 same question separately, then a moderator merges the answers and scores how much they actually agreed.
 
-Open Council is a macOS app. The [terminal client](CLI.md) runs its own roster in
-[herdr](https://herdr.dev) panes.
+**On Windows?** The [Windows preview guide](windows/README.md) covers member setup and how
+to build the installer. Windows uses a separate local chat library. [See the Windows app](.github/assets/windows.png).
+
+The setup instructions below are for macOS. The [terminal client](CLI.md) runs its own roster
+in [herdr](https://herdr.dev) panes.
 
 **This is a beta, and you build it yourself.** There's no signed download yet. Read
 [Known limitations](#known-limitations) before you start.

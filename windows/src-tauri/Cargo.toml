@@ -1,0 +1,31 @@
+[package]
+name = "open-council"
+version = "2.1.4"
+edition = "2021"
+description = "Open Council desktop chat for Windows"
+license = "MIT"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:rfd", "dep:tauri-build", "dep:open"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [], optional = true }
+
+[dependencies]
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+rfd = { version = "0.15", optional = true }
+open = { version = "5", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+process-wrap = { version = "11.1.0", features = ["std"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+codegen-units = 16

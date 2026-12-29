@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Local desktop chat window",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-set-theme", "core:window:allow-destroy"]
+}

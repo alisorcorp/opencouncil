@@ -1,0 +1,47 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Open Council",
+  "version": "2.1.4",
+  "identifier": "com.alisor.opencouncil",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{
+      "title": "Open Council",
+      "width": 1330,
+      "height": 856,
+      "minWidth": 780,
+      "minHeight": 540,
+      "center": true,
+      "backgroundColor": "#101011",
+      "theme": "Dark",
+      "dragDropEnabled": false
+    }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; script-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "useLocalToolsDir": true,
+    "targets": ["nsis"],
+    "publisher": "Open Council",
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "../../app/Resources/dsh-openrouter.yml": "dsh-openrouter.yml",
+      "../../app/Resources/Fonts/OFL.txt": "InstrumentSans-OFL.txt",
+      "../../LICENSE": "LICENSE.txt"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "compression": "lzma"
+      }
+    }
+  }
+}
