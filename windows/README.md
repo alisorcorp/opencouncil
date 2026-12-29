@@ -7,8 +7,10 @@ command-line tool and provider login on this PC. You can start with one member.
 
 ## Get started
 
-1. Run the **x64 setup executable** from a build you trust. This preview is unsigned. It installs
-   for the current Windows user and adds **Open Council** to the Start menu.
+1. [Download the Windows x64 installer](https://github.com/alisorcorp/opencouncil/releases/download/windows-v2.1.4-preview.1/OpenCouncil-Windows-2.1.4-x64-setup.exe)
+   and run it. This unsigned 2.1.4 preview installs **Open Council** for the current Windows user
+   and adds it to the Start menu. The [release notes](https://github.com/alisorcorp/opencouncil/releases/tag/windows-v2.1.4-preview.1)
+   include the installer's SHA-256 checksum.
 2. Install and sign in to the members you want to use. Run their setup commands in a Windows
    terminal under the same account that runs Council. The installer contains the app, font,
    artwork, and DeepSeek profile. Member tools are installed separately.

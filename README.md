@@ -1,5 +1,8 @@
 # Open Council
 
+**[Download for Windows x64](https://github.com/alisorcorp/opencouncil/releases/download/windows-v2.1.4-preview.1/OpenCouncil-Windows-2.1.4-x64-setup.exe)** ·
+Unsigned 2.1.4 preview · [Setup guide](windows/README.md) · [Release notes and SHA-256](https://github.com/alisorcorp/opencouncil/releases/tag/windows-v2.1.4-preview.1)
+
 ![Council in dark mode, cross-checking a seating plan for a fictional planetarium night](.github/assets/screenshot.png)
 
 Talk to Claude Code, Codex, DeepSeek and Gemini Neon in one window on macOS or Windows. Each member has
@@ -13,14 +16,13 @@ a closing position.
 There's a second mode for when you want opinions rather than a conversation: a verdict asks every member the
 same question separately, then a moderator merges the answers and scores how much they actually agreed.
 
-**On Windows?** The [Windows preview guide](windows/README.md) covers member setup and how
-to build the installer. Windows uses a separate local chat library. [See the Windows app](.github/assets/windows.png).
+**Windows** uses a separate local chat library. Install and sign in to [at least one member](windows/README.md#member-setup)
+after running the installer. [See the Windows app](.github/assets/windows.png).
 
-The setup instructions below are for macOS. The [terminal client](CLI.md) runs its own roster
-in [herdr](https://herdr.dev) panes.
+**On macOS**, [build the beta from source](#install). Read the [known limitations](#known-limitations)
+before you start.
 
-**This is a beta, and you build it yourself.** There's no signed download yet. Read
-[Known limitations](#known-limitations) before you start.
+The [terminal client](CLI.md) runs its own roster in [herdr](https://herdr.dev) panes.
 
 ## What’s new in v2.1
 
@@ -256,8 +258,8 @@ at `~/Library/Logs/Council/stall-*.txt`. If you report a freeze, describe what y
 the sample for private information such as local file paths before sharing it. To disable the watchdog,
 launch Council with `COUNCIL_WATCHDOG=0`.
 
-**No signed download.** Distributing a built app needs a Developer ID certificate and notarization, which this
-project doesn't have yet. Building from source is the only route.
+**macOS builds.** The Mac app is available from source only. The project doesn't yet have a
+Developer ID certificate for signing and notarization.
 
 **Ad-hoc builds re-ask for permissions.** Covered above under Install. That's what unsigned builds do on
 macOS, so there's nothing to report.
